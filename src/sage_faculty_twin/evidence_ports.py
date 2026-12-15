@@ -25,6 +25,14 @@ class TwinEvidencePorts:
         self.selection = support._knowledge_selection_kwargs(self.request)
 
     def _call(self, system, payload, *, namespace, response_format, compose=False, reason=False):
+        if self.support._settings.llm_structured_output_backend == "chat_prompt":
+            from .prompt_schema import evidence
+            return evidence(self, self._generate, system, payload, namespace=namespace,
+                            response_format=response_format, compose=compose, reason=reason)
+        return self._generate(system, payload, namespace=namespace,
+                              response_format=response_format, compose=compose, reason=reason)
+
+    def _generate(self, system, payload, *, namespace, response_format, compose, reason):
         raise_if_request_cancelled()
         if reason and not self.support._llm_client.supports_native_thinking:
             raise RuntimeError("source audit requires verified native thinking support")
@@ -55,7 +63,7 @@ class TwinEvidencePorts:
 
     def _admit_coverage(self, request, wire):
         canonical = decode_coverage_selection(request, wire)
-        if request.purpose != "source_support":
+        if request.purpose != "source_support" or "items" not in json.loads(canonical):
             return canonical
         from sage.runtime.coverage_relation import (
             RELATION_REVIEW_PROMPT, prepare_relation_review, relation_review_format, apply_relation_review,
@@ -130,6 +138,9 @@ class TwinEvidencePorts:
             namespace=f"evidence-search-plan:{request.digest}", response_format=query_plan_format(request))
 
     def supplement(self, queries):
+        from .chat_context import recall_only
+        if recall_only(self.context) and getattr(getattr(self.support, "_settings", None), "llm_structured_output_backend", None) == "chat_prompt":
+            return ()
         # The native SAGE coverage-gap branch may obtain public evidence once,
         # using ONLY the original approved current-question span. Internal
         # repair queries can include private material and must never go online.

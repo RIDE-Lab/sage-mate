@@ -26,8 +26,8 @@ class AppSettings(BaseSettings):
         default="chat_completions",
         description="OpenAI-compatible wire API used by the configured LLM endpoint.",
     )
-    llm_structured_output_backend: Literal["openai", "vllm_grammar"] = Field(
-        default="openai", description="Explicit endpoint capability: compact vLLM grammar or standard OpenAI JSON schema.")
+    llm_structured_output_backend: Literal["openai", "vllm_grammar", "chat_prompt"] = Field(
+        default="openai", description="Explicit endpoint capability: vLLM grammar, OpenAI JSON schema, or schema instructions for chat-only endpoints.")
     local_model_backend: str = Field(
         default="none",
         pattern="^(none|vllm_metal)$",

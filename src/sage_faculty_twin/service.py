@@ -1328,6 +1328,11 @@ class FacultyTwinWorkflowSupport:
 
     def understand_interaction(self, context: ChatWorkflowContext) -> ChatWorkflowContext:
         started_at = perf_counter()
+        if self._settings.llm_structured_output_backend == "chat_prompt":
+            from .chat_context import translation
+            handled = translation(self, context)
+            if handled is not None:
+                return handled
         greeting = DigitalTwinService._build_lightweight_chat_response(context.request)
         if greeting is not None:
             intent = InteractionIntent(action="answer", domain="general",
@@ -1737,6 +1742,7 @@ class FacultyTwinWorkflowSupport:
         return context
 
     def prepare_knowledge_retrieval(self, context: ChatWorkflowContext) -> KnowledgeRetrievalInput:
+        from .chat_context import recall_only
         return KnowledgeRetrievalInput(
             request_json=context.request.model_dump_json(),
             intent_json=context.interaction_intent.model_dump_json() if context.interaction_intent else None,
@@ -1747,6 +1753,7 @@ class FacultyTwinWorkflowSupport:
             needs_retrieval=(
                 context.route == "answer" and context.answer is None
                 and not self._is_self_contained_request(context)
+                and not (self._settings.llm_structured_output_backend == "chat_prompt" and recall_only(context))
                 and self._planner_requests_any_step(context, "retrieve_knowledge", "retrieve_hybrid_knowledge")
             ),
             admin_role=self._resolve_admin_role(), used_model=context.used_model,
@@ -4571,8 +4578,12 @@ class FacultyTwinWorkflowSupport:
             try:
                 with bind_trace_event_sink(lambda _kind, _payload: None):
                     remaining = request_remaining_seconds()
+                    options = {}
+                    if self._settings.llm_structured_output_backend == "chat_prompt":
+                        from .chat_context import partition
+                        options["requirements"] = partition(context.request.question)
                     context.evidence_work = runtime.run(context.request.question, self._source_plan_sources(context),
-                        TwinEvidencePorts(self, context), public_context=self._settings.web_search_public_context, task=AnswerTask(
+                        TwinEvidencePorts(self, context), **options, public_context=self._settings.web_search_public_context, task=AnswerTask(
                             context.interaction_intent.task_mode or "facts",
                             context.interaction_intent.task_directive,
                             context.interaction_intent.experiment_directive) if context.interaction_intent else AnswerTask("facts"),
@@ -6380,6 +6391,10 @@ class FacultyTwinWorkflowSupport:
         # always appears first.
         ordering = {title: idx for idx, title in enumerate(self._IDENTITY_FLOOR_TITLES)}
         hits.sort(key=lambda h: ordering.get(h.title, 999))
+        if (self._settings.llm_structured_output_backend == "chat_prompt"
+                and re.search("研究方向|研究领域|研究兴趣", question)
+                and not re.search("招生|系统|学生|申请|项目|论文|具体|详细|列举|全部|哪些", question)):
+            return hits[:2]
         return hits
 
     def _system_project_floor_hits(self, question: str) -> list[KnowledgeSearchHit]:
@@ -7486,6 +7501,9 @@ class FacultyTwinWorkflowSupport:
             "advising",
         }:
             return f"{expanded_question}\n{request.course_context}".strip()
+        if self._settings.llm_structured_output_backend == "chat_prompt":
+            from .chat_context import build_query
+            return build_query(self, request, expanded_question)
         return expanded_question
 
     @staticmethod
@@ -9211,6 +9229,9 @@ class DigitalTwinService:
         admin_session_reference: dict | None = None,
         admission_guard: PreparedLeaseGuard | None = None,
     ) -> DeliveredChatResponse:
+        if delivery and delivery.request_id and getattr(self._llm_client, "_chat_card", None):
+            self._llm_client._chat_card = dict(self._llm_client._chat_card,
+                _audit=hashlib.sha256(delivery.request_id.encode()).hexdigest()[:24])
         if delivery is not None and delivery.owner_id != request.owner_id:
             raise ValueError("delivery_owner_conflict")
         response = await self._answer_request(
@@ -9428,6 +9449,7 @@ class DigitalTwinService:
         if context.prepared_memory_record is not None:
             context.prepared_memory_record = replace(
                 context.prepared_memory_record, answer_blocks=response.answer_blocks,
+                used_model=response.used_model,
                 evidence_coverage=response.evidence_coverage,
                 execution_events=response.execution_events,
             )
@@ -10739,6 +10761,7 @@ class DigitalTwinService:
                     question=record.question,
                     answer=record.answer,
                     answer_blocks=record.answer_blocks,
+                    used_model=record.used_model,
                     evidence_coverage=record.evidence_coverage,
                     execution_events=record.execution_events,
                     work_events=self._work_events_for_exchange(record),

@@ -84,7 +84,7 @@ def bind_service(service, card):
     # adapters, keeping the existing pools, stores and cancellation targets.
     bound = copy.copy(service)
     client = bound._llm_client = copy.copy(service._llm_client)
-    client._chat_card = card
+    client._chat_card = dict(card)
     client._chat_generated = False
     client.model_name = client._intent_model_name = card["id"]
     client._intent_client = client._client
@@ -140,6 +140,12 @@ def route_payload(payload, card):
 def verify_model(card, data, headers):
     if data.get("model") != card["id"]:
         raise ValueError("response did not confirm the selected chat model")
+    key = (data.get("id"), headers.get("x-request-id"))
+    if card.get("_audit") and card.get("_verified") != key:
+        card["_verified"] = key
+        logger.info("%s", json.dumps(dict(
+            audit=card["_audit"], model=card["id"], gateway=key[1],
+            worker=headers.get("x-gennova-worker-id"), completion=key[0])))
     logger.info("chat model=%r gateway=%r worker=%r completion=%r", card["id"],
                 headers.get("x-request-id"), headers.get("x-gennova-worker-id"), data.get("id"))
 

@@ -609,6 +609,9 @@ class VllmChatClient:
         payload = dict(payload)
         if self._chat_card:
             from .chat_models import route_payload
+            if self._settings.llm_structured_output_backend == "chat_prompt":
+                from .prompt_schema import schema_prompt
+                payload = schema_prompt(payload)
             payload = route_payload(payload, self._chat_card)
         fmt = payload.get("response_format") or {}
         if (self._settings.llm_structured_output_backend == "vllm_grammar"
