@@ -319,6 +319,19 @@ async function expectInsideViewport(page, viewport) {
   expect(pageWidth.scrollWidth).toBeLessThanOrEqual(pageWidth.clientWidth);
 }
 
+async function expectCompanionDocked(page) {
+  await expect(page.locator(".chat-shell")).toHaveAttribute("data-companion-placement", "dock");
+  const toggle = page.locator("#sage-companion-toggle");
+  await expect(toggle).toBeVisible();
+  const box = await toggle.boundingBox();
+  const lane = await page.locator(".sage-companion-lane").boundingBox();
+  const row = await page.locator(".composer-row").boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(lane.x - 0.5);
+  expect(box.x + box.width).toBeLessThanOrEqual(lane.x + lane.width + 0.5);
+  expect(box.y).toBeGreaterThanOrEqual(lane.y - 0.5);
+  expect(box.y + box.height).toBeLessThanOrEqual(Math.min(row.y, lane.y + lane.height) + 0.5);
+}
+
 for (const viewport of VIEWPORTS) {
   test(`onboarding layout is safe at ${viewport.name}`, async ({ page }) => {
     await openOnboarding(page, viewport);
@@ -382,7 +395,12 @@ for (const viewport of [VIEWPORTS[0], VIEWPORTS[1], VIEWPORTS[3]]) {
     const composerBox = await page.locator("#chat-form").boundingBox();
     expect(toggleBox).not.toBeNull();
     expect(composerBox).not.toBeNull();
-    expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(composerBox.y + 0.5);
+    if (viewport.width < 768) {
+      await expectCompanionDocked(page);
+    } else {
+      await expect(page.locator(".chat-shell")).toHaveAttribute("data-companion-placement", "gutter");
+      expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(composerBox.y + 0.5);
+    }
     await toggle.click();
     await expect(page.locator("#sage-companion-panel")).toBeVisible();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -446,7 +464,7 @@ test("shared icons render from valid symbols on phone and desktop", async ({ pag
       icon.width >= 12 && icon.width <= 24 && icon.height >= 12 && icon.height <= 24
     ))).toBe(true);
     await expect(page.locator('.pill-toggle-label use[href="#icon-brain"]')).toBeVisible();
-    await expect(page.locator('.pill-toggle-label use[href="#icon-globe-search"]')).toBeVisible();
+    await expect(page.locator('.web-search-pill use[href="#icon-globe-search"]')).toBeVisible();
     await expect(page.locator('.send-button use[href="#icon-send"]')).toBeVisible();
   }
 });
@@ -641,7 +659,7 @@ test("Sage companion records one learning footprint per completed request", asyn
   await expect(page.locator("#sage-companion-answers")).toHaveText("1");
   await expect(page.locator("#sage-companion-streak")).toHaveText("1 天");
   await expect(page.locator("#sage-companion-bond-value")).toHaveText("23%");
-  await expect(page.locator("#sage-companion-message")).toContainText("第 1 个问题");
+  await expect(page.locator("#sage-companion-message")).toHaveText("回答已完成。");
   await expect(page.getByRole("button", { name: "发送问题" })).toBeEnabled();
 
   await page.keyboard.press("Escape");
@@ -662,7 +680,7 @@ test("Sage companion records one learning footprint per completed request", asyn
   expect(stored).not.toHaveProperty("answer");
 });
 
-test("mobile conversation hides the floating companion without losing its sidebar entry", async ({ page }) => {
+test("mobile conversation docks the companion above the input without losing its sidebar entry", async ({ page }) => {
   const viewport = VIEWPORTS[1];
   await openOnboarding(page, viewport);
   await page.getByRole("button", { name: "跳过引导" }).click();
@@ -670,7 +688,7 @@ test("mobile conversation hides the floating companion without losing its sideba
   await page.getByRole("button", { name: "发送问题" }).click();
   await expect(page.locator(".message-ready")).toBeVisible();
   await expect(page.locator("#sage-companion")).toHaveClass(/is-conversation-docked/);
-  await expect(page.locator("#sage-companion")).toBeHidden();
+  await expectCompanionDocked(page);
 
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -735,7 +753,10 @@ test("active chat exposes a usable stop control and sends server cancellation", 
     await route.fulfill({
       status: 200,
       contentType: "application/json; charset=utf-8",
-      body: JSON.stringify({ cancelled: true }),
+      body: JSON.stringify({
+        cancelled: true, status: "cancelled",
+        request_id: new URL(cancelRequestUrl).searchParams.get("request_id"),
+      }),
     });
   });
   await page.goto(fixtureBaseUrl, { waitUntil: "domcontentloaded" });
@@ -762,9 +783,11 @@ test("active chat exposes a usable stop control and sends server cancellation", 
   ).toBe("3px");
 
   await stopButton.click();
-  await expect(page.getByText("已停止生成。你可以修改问题后重新发送。")).toBeVisible();
+  await expect(page.locator("#chat-stream").getByText("已确认停止生成。已经提交的预约或其他操作不会自动撤回。")).toBeVisible();
   await expect(page.getByRole("button", { name: "发送问题" })).toHaveAttribute("data-mode", "send");
-  expect(cancelRequestUrl).toContain("/chat/cancel?request_id=");
+  expect(new URL(cancelRequestUrl).pathname).toBe("/chat/cancel");
+  expect(new URL(cancelRequestUrl).searchParams.get("request_id")).toBeTruthy();
+  await expect(page.getByText("不应在取消后显示")).toHaveCount(0);
 });
 
 async function openThemeFixture(page, theme, viewport) {
@@ -1069,20 +1092,23 @@ test("semantic theme contract covers chat, Support, status, account, settings, a
       await page.locator("#chat-question").fill("请介绍研究方向并给出依据");
       await page.getByRole("button", { name: "发送问题" }).click();
       await expect(page.locator(".message-ready")).toBeVisible();
-      const basisToggle = page.locator(".message-ready .message-section-support .message-section-toggle");
-      await expect(basisToggle).toHaveAttribute("aria-expanded", "false");
-      await expect(page.locator(".message-ready .message-section-support .message-section-content")).toBeHidden();
+      await page.locator(".message-ready .message-workflow-summary-toggle").click();
+      const basisToggle = page.locator("#workflow-shell .response-evidence details > summary");
+      await expect(page.locator("#workflow-shell .response-evidence details")).toHaveJSProperty("open", false);
+      await expect(page.locator("#workflow-shell .response-evidence .message-basis-title")).toBeHidden();
       await basisToggle.click();
-      await expect(basisToggle).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator("#workflow-shell .message-basis-title")).toHaveText("研究方向与公开项目");
+      await expect(page.locator("#workflow-shell .response-evidence details")).toHaveJSProperty("open", true);
       expectThemeAuditPasses(await auditThemeSelectors(page, [
         ".message-ready .message-body",
-        ".message-section-title",
-        ".message-basis-copy",
-        ".message-basis-tag",
-        ".message-basis-title",
-        ".message-basis-detail",
-      ]), { requireBorders: [".message-basis-tag"] });
+        "#workflow-shell .response-evidence summary",
+        "#workflow-shell .response-evidence details > p:first-of-type",
+        "#workflow-shell .message-basis-tag",
+        "#workflow-shell .message-basis-title",
+        "#workflow-shell .message-basis-detail",
+      ]), { requireBorders: ["#workflow-shell .message-basis-tag"] });
 
+      await page.keyboard.press("Escape");
       await openRailView(page, "系统状态", viewport);
       await expect(page.locator("#status-view")).toBeVisible();
       expectThemeAuditPasses(await auditThemeSelectors(page, [
@@ -1156,11 +1182,12 @@ test("dark minimal chrome keeps sidebar, composer, and answer controls readable"
   await page.locator("#chat-question").fill("请介绍研究方向并给出依据");
   await page.getByRole("button", { name: "发送问题" }).click();
   await expect(page.locator(".message-ready")).toBeVisible();
-  await page.locator(".message-ready .message-section-support .message-section-toggle").click();
+  await page.locator(".message-ready .message-workflow-summary-toggle").click();
+  await page.locator("#workflow-shell .response-evidence details > summary").click();
   expectThemeAuditPasses(await auditThemeSelectors(page, [
     ".message-ready .message-main-copy",
-    ".message-ready .message-section-toggle",
-    ".message-ready .message-basis-copy",
+    "#workflow-shell .response-evidence summary",
+    "#workflow-shell .response-evidence details > p:first-of-type",
   ]));
   const sendButton = (await auditThemeSelectors(page, [".send-button"]))[0];
   expect(sendButton.textContrast, "send icon contrast").toBeGreaterThanOrEqual(3);
@@ -1172,7 +1199,7 @@ test("theme release screenshots remain stable across light, dark, desktop, and n
       await openThemeFixture(page, theme, viewport);
       await openRailView(page, "系统状态", viewport);
       await expect(page.locator("#status-view")).toBeVisible();
-      await expect(page).toHaveScreenshot(`theme-${theme}-${viewport.width}x${viewport.height}-status.png`, {
+      await expect.soft(page).toHaveScreenshot(`theme-${theme}-${viewport.width}x${viewport.height}-status.png`, {
         animations: "disabled",
         caret: "hide",
         fullPage: true,
@@ -1199,16 +1226,21 @@ test("composer modes retain native keyboard focus and visible boundaries", async
     await page.keyboard.press("Space");
     await expect(deep).toBeChecked();
     await page.keyboard.press("Tab");
-    await expect(page.locator("#web-search-checkbox")).toBeFocused();
-    await page.keyboard.press("Space");
-    await expect(page.locator("#web-search-checkbox")).toBeChecked();
+    const searchMode = page.getByRole("combobox", { name: "联网策略" });
+    await expect(searchMode).toBeFocused();
+    await expect(searchMode).toHaveValue("auto");
+    await page.keyboard.press("ArrowDown");
+    await expect(searchMode).toHaveValue("never");
+    await page.keyboard.press("ArrowDown");
+    await expect(searchMode).toHaveValue("always");
+    expect(await page.evaluate(() => localStorage.getItem("myTwinWebSearchMode"))).toBe("always");
     await deep.focus();
     await page.keyboard.press("Space");
     await expect(deep).not.toBeChecked();
     await expect(label).not.toHaveClass(/is-active/);
-    await page.locator("#web-search-checkbox").focus();
-    await page.keyboard.press("Space");
-    await expect(page.locator("#web-search-checkbox")).not.toBeChecked();
+    await searchMode.press("Home");
+    await expect(searchMode).toHaveValue("auto");
+    expect(await page.evaluate(() => localStorage.getItem("myTwinWebSearchMode"))).toBe("auto");
     // The minimalist palette may change, but unselected controls must remain legible.
     expectThemeAuditPasses(await auditThemeSelectors(page, [
       ".composer-pill-toggle", ".rail-user-avatar",

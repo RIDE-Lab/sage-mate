@@ -207,7 +207,6 @@ os._exit(23)
 
 @pytest.mark.parametrize("with_draft", [False, True])
 def test_real_chat_restart_retries_captured_plan_without_reparsing(tmp_path, monkeypatch, with_draft):
-    from sage.runtime.flownet.client.runtime_client import FlowRequestOutcomeError
     from sage_faculty_twin.models import ChatRequest
     from sage_faculty_twin.post_answer_contract import DeliveryIntent
     from sage_faculty_twin.service import DigitalTwinService, FacultyTwinWorkflowSupport
