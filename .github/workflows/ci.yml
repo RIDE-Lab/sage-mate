@@ -53,6 +53,8 @@ jobs:
         run: npx playwright install --with-deps firefox
       - name: Validate frontend script syntax
         run: node --check src/sage_faculty_twin/web/app.js
+      - name: Test frontend behavior in Node
+        run: node --test tests/*.test.cjs
       - name: Frontend contract test
         run: python -m pytest tests/test_frontend_contract.py -q
       - name: Multi-viewport browser regression test
