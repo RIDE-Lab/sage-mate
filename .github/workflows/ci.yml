@@ -76,7 +76,7 @@ jobs:
     environment: twin-runtime-ci
     timeout-minutes: 45
     env:
-      PIP_INSTALL_TIMEOUT_SECONDS: "900"
+      PIP_INSTALL_TIMEOUT_SECONDS: "1800"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -199,6 +199,10 @@ jobs:
         run: bash .github/scripts/runtime-constraints.sh
       - name: Install via quickstart.sh
         run: bash ./quickstart.sh --no-systemd --no-siblings --yes
+      - &install-timings
+        name: Report installation timings
+        if: always()
+        run: python .github/scripts/pip-timings.py
       - name: Install dev extras (pytest, pytest-asyncio)
         run: pip install -e '.[dev]'
       - name: Verify runtime dependency compatibility
@@ -220,7 +224,7 @@ jobs:
     environment: twin-runtime-ci
     timeout-minutes: 45
     env:
-      PIP_INSTALL_TIMEOUT_SECONDS: "900"
+      PIP_INSTALL_TIMEOUT_SECONDS: "1800"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -254,6 +258,7 @@ jobs:
           test -f "$FACULTY_TWIN_PARENT_DIR/sage-mate-runtime-private/data/workflow_scenarios/v3_preview_scenarios.json"
           test -f "$FACULTY_TWIN_PARENT_DIR/sage-mate-runtime-private/data/capability_plugins/course_advising.json"
           python -c 'from sage.runtime.cancellation import RequestCancellation; from sage.runtime.work_dispatcher import WorkDispatcher; from sage.runtime.work_journal import WorkJournal; from sage.neuromem import MemoryEntry'
+      - *install-timings
 
   validate-linux-ascend:
     # GitHub-hosted runners do not have Ascend NPUs. Keep this job hardware
