@@ -152,7 +152,7 @@ def traced(operation):
                         retrieval=operation.__name__,
                         model=self._model_name,
                         count=len(result),
-                        port=self._client.base_url.port,
+                        port=getattr(getattr(self._client, "base_url", None), "port", None),
                         ms=round((time.perf_counter() - start) * 1000, 2),
                     )
                 ),
