@@ -35,5 +35,11 @@ git -C "$mirror" update-ref refs/heads/pinned "$pin"
 git -C "$mirror" symbolic-ref HEAD refs/heads/pinned
 git -C "$mirror" fsck --strict --full --no-progress
 test "$(git -C "$mirror" rev-list --count --all)" = 1
-git config --global url."file://$mirror".insteadOf https://github.com/RIDE-Lab/neuromem.git
+origin=https://github.com/RIDE-Lab/neuromem.git
+git config --global url."file://$mirror".insteadOf "$origin"
+# pip initializes every submodule recursively, including benchmark repos.
+# NeuroMem only packages sage.neuromem. Scope this exclusion to its clone,
+# so the Twin deployment receipt submodule and all other repos are unaffected.
+git config --file "$mirror/package.config" submodule.active ':(exclude)third_party/**'
+git config --global "includeIf.hasconfig:remote.*.url:$origin.path" "$mirror/package.config"
 echo "Verified pinned NeuroMem commit $pin"

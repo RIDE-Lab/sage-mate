@@ -75,6 +75,8 @@ jobs:
     if: github.event_name != 'pull_request'
     environment: twin-runtime-ci
     timeout-minutes: 45
+    env:
+      PIP_INSTALL_TIMEOUT_SECONDS: "900"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -215,6 +217,8 @@ jobs:
     if: github.event_name != 'pull_request'
     environment: twin-runtime-ci
     timeout-minutes: 45
+    env:
+      PIP_INSTALL_TIMEOUT_SECONDS: "900"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -236,7 +240,6 @@ jobs:
           FACULTY_TWIN_PARENT_DIR: ${{ runner.temp }}/sage-cpu-parent
           DIGITAL_TWIN_RUNTIME_DIR: ${{ runner.temp }}/sage-cpu-parent/sage-mate-runtime-private
           FACULTY_TWIN_VENV: ${{ runner.temp }}/sage-cpu-venv
-          PIP_INSTALL_TIMEOUT_SECONDS: "900"
         run: |
           bash ./quickstart.sh \
             --target hosted-web \
