@@ -117,6 +117,13 @@ def evidence(self, call, system, payload, **opts):
         )
     ):
         system += "\nWiki is the requested source, not the subject. Resolve project names in the context of this faculty lab. Use the exact source-specific definition, without assuming a different expansion or project based on outside knowledge. A request for brevity or answer format is a style instruction, not a separate factual premise. For a definition or purpose, an explicit source description of the named project and its functions can answer the question. Check the subject and evidence independently."
+    if re.search("wiki", self.request.question, re.I):
+        if kind in ("answer_scope", "natural_answer", "natural_revision", "natural_answer_audit"):
+            system += "\nWiki refers to the local research group's Wiki. Resolve names in that scope. Do not replace its subjects with unrelated namesakes. Check every factual claim under that interpretation."
+        if re.search("简答|简要|简短|简洁|一句话|简明|概括", self.request.question):
+            if kind in ("natural_answer", "natural_revision"):
+                system += "\n用户明确要求简答。只写一段一句话，尽量在 80 个汉字内，开头注明团队 Wiki，直接点明主题并覆盖所问要点。不要追加背景、架构细节、例子或其他同名项目。"
+
     data = call(system, payload, **opts)
     if kind == "natural_answer":
         try:

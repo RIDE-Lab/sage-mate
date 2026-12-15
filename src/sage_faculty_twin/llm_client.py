@@ -1756,8 +1756,9 @@ class VllmChatClient:
                             from .chat_models import verify_model
                             record = chunk.get("response") or chunk
                             if record.get("model"):
-                                verify_model(self._chat_card, record, response.headers)
-                                confirmed = True
+                                if not confirmed or record["model"] != self._chat_card["id"]:
+                                    verify_model(self._chat_card, record, response.headers)
+                                    confirmed = True
                         chunk_prompt, chunk_completion, chunk_total = self._response_usage(
                             chunk.get("response") or chunk
                         )

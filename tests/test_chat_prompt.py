@@ -75,3 +75,100 @@ def test_model_label_and_owner_survive_reload():
 def test_overlap_longest_span_once():
     assert _span_overlap_score("SAGE sage 知识库知识库", {"sage", "知识", "知识库", "库"}) == 25
 
+
+def test_one_review_cannot_reuse_another_digest(monkeypatch):
+    import threading
+    from contextvars import ContextVar
+    from sage.runtime.evidence_coverage import prepare_coverage
+    from sage.runtime.source_answer_plan import PlanSource
+    from sage.runtime.source_audit import prepare_source_audit
+    from sage_faculty_twin.evidence_ports import TwinEvidencePorts
+    from sage_faculty_twin.models import ChatRequest
+    request = ChatRequest(student_name="guest", question="请根据 Wiki 简要介绍主题 A。")
+    support = SimpleNamespace(
+        _resolve_admin_role=lambda: None, _knowledge_selection_kwargs=lambda req: {},
+        _llm_client=SimpleNamespace(_chat_card={"max_active_requests": 8}),
+        _settings=SimpleNamespace(llm_structured_output_backend="chat_prompt",
+            llm_evidence_audit_thinking=False, chat_max_inflight_requests=4))
+    ports = TwinEvidencePorts(support, SimpleNamespace(request=request))
+    q = request.question
+    basis = prepare_coverage(q, partition(q), (PlanSource("knowledge:0", "Wiki", "", "A"),))
+    ports._basis = basis
+    audit = prepare_source_audit(q, "A", {"knowledge:0": "A"})
+    complete = prepare_coverage(q, basis.requirements, (PlanSource("answer", "Answer", "", "A"),),
+                                purpose="answer_completeness")
+    token = ContextVar("scope")
+    token.set("guest-a")
+    barrier = threading.Barrier(3)
+    calls = []
+
+    def review(item):
+        calls.append(item.digest)
+        assert token.get() == "guest-a"
+        barrier.wait(timeout=5)
+        return item.digest
+
+    for attr in ("_audit_reply", "_assess", "_check_scope"):
+        monkeypatch.setattr(ports, attr, review)
+    assert ports.audit_answer(audit) == audit.digest
+    monkeypatch.setattr(ports, "_assess", lambda req: "fresh")
+    monkeypatch.setattr(ports, "_check_scope", lambda req: "fresh")
+    assert ports.scope_check(SimpleNamespace(digest="other")) == "fresh"
+    assert ports.scope_check(audit) == audit.digest
+    assert ports.assess(complete) == complete.digest
+    assert ports.scope_check(audit) == ports.assess(complete) == "fresh"
+    assert len(calls) == 3
+    support._llm_client._chat_card["max_active_requests"] = 1
+    monkeypatch.setattr(ports, "_audit_reply", lambda req: "serial")
+    assert ports.audit_answer(audit) == "serial"
+    assert not ports._review
+
+
+def test_dynamic_service_reuses_graph_without_reusing_route():
+    from sage_faculty_twin.chat_models import bind_service
+
+    class Service:
+        graph = None
+
+        def _get_chat_runtime(self):
+            if self.graph is None:
+                self.graph = object()
+            return self.graph
+
+    service = Service()
+    service._llm_client = SimpleNamespace(_client=object())
+    service._runtime_identity_provider = SimpleNamespace()
+    a, b = (bind_service(service, {"id": name, "max_model_len": 4096}) for name in ("a","b"))
+    assert a._get_chat_runtime() is b._get_chat_runtime() is service.graph
+    assert a._llm_client._chat_card["id"] == "a"
+    assert b._llm_client._chat_card["id"] == "b"
+    assert not hasattr(service._llm_client, "_chat_card")
+
+
+def test_atomic_refresh_does_not_rewrite_the_neural_slot(tmp_path, monkeypatch):
+    from sage_faculty_twin.config import AppSettings
+    from sage_faculty_twin.memory_store import NeuroMemConversationStore
+    from sage_faculty_twin.models import ChatRequest
+
+    settings = AppSettings(_env_file=None, conversation_memory_dir=tmp_path,
+                           conversation_memory_index_type="segment",
+                           conversation_memory_collection_type="neural_continual")
+    store = NeuroMemConversationStore(settings)
+    request = ChatRequest(student_name="guest", owner_id="guest:a", question="你好")
+    row = store.prepare_exchange(request, conversation_id="test", answer="你好",
+        workflow_action="answer", interaction_domain=None, knowledge_hit_count=0, booking_result=None)
+
+    def commit(mutations):
+        for slot, transform in mutations.items():
+            store.state_store.update(slot, transform)
+
+    def rewrite():
+        pytest.fail("post-commit refresh used a write transaction")
+
+    monkeypatch.setattr(store._durable_memory, "load", rewrite)
+    store.persist_exchange(row, commit_work=commit)
+    view = store._conversation_collection.export_state()
+    reopened = NeuroMemConversationStore(settings)
+    assert view == reopened._conversation_collection.export_state()
+    assert reopened.get_canonical_record(row.memory_id).to_dict() == row.to_dict()
+
