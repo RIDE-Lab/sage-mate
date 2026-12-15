@@ -172,3 +172,20 @@ def test_atomic_refresh_does_not_rewrite_the_neural_slot(tmp_path, monkeypatch):
     assert view == reopened._conversation_collection.export_state()
     assert reopened.get_canonical_record(row.memory_id).to_dict() == row.to_dict()
 
+
+
+def test_supplied_literal_keeps_source_scope_and_sensitive_boundaries():
+    req = SimpleNamespace(question="请原样复述：杉木357", owner_id="guest:x", conversation_id="a",
+                          attachments=[], knowledge_sources=None, web_mode="never")
+    ctx = SimpleNamespace(request=req, conversation_sources=())
+    support = SimpleNamespace(_llm_client=SimpleNamespace(_chat_card={"id": "x"}))
+    assert literal(support, ctx) == (None, "杉木357")
+    req.web_mode = "always"
+    assert literal(support, ctx) is None
+    req.web_mode, req.knowledge_sources = "never", ["wiki"]
+    assert literal(support, ctx) is None
+    req.knowledge_sources = None
+    req.question = "请原样复述：杉木357，然后查找资料"
+    assert literal(support, ctx) is None
+    req.question = "请原样复述：密码123"
+    assert literal(support, ctx) is None
