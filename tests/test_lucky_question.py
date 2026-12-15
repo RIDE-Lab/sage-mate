@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from sage_faculty_twin.config import AppSettings
 from sage_faculty_twin.llm_client import normalize_generated_lucky_question
 
 
@@ -20,6 +21,7 @@ def test_generate_lucky_question_includes_onboarding_step_in_prompt() -> None:
 
     client = object.__new__(VllmChatClient)
     # Minimal stubs so we can inspect the prompt without a real server.
+    client._settings = AppSettings(llm_api_mode="chat_completions")
     client._intent_model_name = "test-model"
     client._intent_client = MagicMock()
     client._extract_json_object = MagicMock(
@@ -48,8 +50,12 @@ def test_generate_lucky_question_includes_onboarding_step_in_prompt() -> None:
     )
 
     # Inspect the system prompt that was sent to the model
+    client._record_request_error.assert_not_called()
+    client._intent_client.post.assert_called_once()
     call_args = client._intent_client.post.call_args
-    payload = call_args[1]["json"] if "json" in call_args[1] else call_args[0][1]
+    assert call_args.args == ("/chat/completions",)
+    payload = call_args.kwargs["json"]
+    assert payload["model"] == "test-model"
     system_msg = payload["messages"][0]["content"]
     assert "七步提问法 · 问题定义" in system_msg
     assert "onboarding step" in system_msg.lower() or "七步提问法" in system_msg
@@ -60,6 +66,7 @@ def test_generate_lucky_question_without_onboarding_step_works() -> None:
     from sage_faculty_twin.llm_client import VllmChatClient
 
     client = object.__new__(VllmChatClient)
+    client._settings = AppSettings(llm_api_mode="chat_completions")
     client._intent_model_name = "test-model"
     client._intent_client = MagicMock()
     client._extract_json_object = MagicMock(
@@ -87,8 +94,12 @@ def test_generate_lucky_question_without_onboarding_step_works() -> None:
     )
 
     # Verify no onboarding hint in prompt
+    client._record_request_error.assert_not_called()
+    client._intent_client.post.assert_called_once()
     call_args = client._intent_client.post.call_args
-    payload = call_args[1]["json"] if "json" in call_args[1] else call_args[0][1]
+    assert call_args.args == ("/chat/completions",)
+    payload = call_args.kwargs["json"]
+    assert payload["model"] == "test-model"
     system_msg = payload["messages"][0]["content"]
     assert "onboarding step" not in system_msg.lower()
 
