@@ -153,7 +153,7 @@ class TwinEvidencePorts:
         are single-use, request-local and only consumed for identical digests.
         Keep unsupported endpoints and native thinking audits sequential.
         """
-        card = getattr(self.support._llm_client, "_chat_card", None) or {}
+        card = getattr(getattr(self.support, "_llm_client", None), "_chat_card", None) or {}
         basis = self._basis
         self._review.clear()
         if (basis is None or self.requires_final_audit
