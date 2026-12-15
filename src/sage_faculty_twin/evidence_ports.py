@@ -88,7 +88,7 @@ class TwinEvidencePorts:
     def assess(self, request):
         if request.purpose == "source_support":
             self._basis = request
-            cache = getattr(self.support._llm_client, "_wiki_reviews", None)
+            cache = getattr(getattr(self.support, "_llm_client", None), "_wiki_reviews", None)
             if cache is not None and self.support._settings.llm_structured_output_backend == "chat_prompt":
                 cache_key = cache.key(self, request)
                 if cache_key:
