@@ -44,7 +44,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install frontend contract test dependencies
-        run: python -m pip install 'pytest>=8.3,<9' 'pydantic-settings>=2.5,<3'
+        run: python -m pip install 'pytest>=8.3,<9' 'pydantic-settings>=2.5,<3' 'httpx>=0.28,<1'
       - name: Install frontend browser dependencies
         run: npm ci
       - name: Install deterministic CJK screenshot font
@@ -56,7 +56,7 @@ jobs:
       - name: Test frontend behavior in Node
         run: node --test tests/*.test.cjs
       - name: Frontend contract test
-        run: python -m pytest tests/test_frontend_contract.py -q
+        run: python -m pytest tests/test_frontend_contract.py tests/test_chat_models.py tests/test_public_https_probe.py -q
       - name: Multi-viewport browser regression test
         run: npm run test:browser
       - name: Upload visual baselines and failure diffs
@@ -71,9 +71,118 @@ jobs:
             test-results/**/*.zip
 
   test:
+    # Only trusted refs authorized by the environment can fetch private source.
+    if: github.event_name != 'pull_request'
+    environment: twin-runtime-ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - &neuromem0
+        name: Restore pinned NeuroMem (1/4)
+        env:
+          NEUROMEM_PIN_00: ${{ secrets.NEUROMEM_PIN_00 }}
+          NEUROMEM_PIN_01: ${{ secrets.NEUROMEM_PIN_01 }}
+          NEUROMEM_PIN_02: ${{ secrets.NEUROMEM_PIN_02 }}
+          NEUROMEM_PIN_03: ${{ secrets.NEUROMEM_PIN_03 }}
+          NEUROMEM_PIN_04: ${{ secrets.NEUROMEM_PIN_04 }}
+          NEUROMEM_PIN_05: ${{ secrets.NEUROMEM_PIN_05 }}
+          NEUROMEM_PIN_06: ${{ secrets.NEUROMEM_PIN_06 }}
+          NEUROMEM_PIN_07: ${{ secrets.NEUROMEM_PIN_07 }}
+          NEUROMEM_PIN_08: ${{ secrets.NEUROMEM_PIN_08 }}
+          NEUROMEM_PIN_09: ${{ secrets.NEUROMEM_PIN_09 }}
+          NEUROMEM_PIN_10: ${{ secrets.NEUROMEM_PIN_10 }}
+          NEUROMEM_PIN_11: ${{ secrets.NEUROMEM_PIN_11 }}
+          NEUROMEM_PIN_12: ${{ secrets.NEUROMEM_PIN_12 }}
+          NEUROMEM_PIN_13: ${{ secrets.NEUROMEM_PIN_13 }}
+          NEUROMEM_PIN_14: ${{ secrets.NEUROMEM_PIN_14 }}
+          NEUROMEM_PIN_15: ${{ secrets.NEUROMEM_PIN_15 }}
+          NEUROMEM_PIN_16: ${{ secrets.NEUROMEM_PIN_16 }}
+          NEUROMEM_PIN_17: ${{ secrets.NEUROMEM_PIN_17 }}
+          NEUROMEM_PIN_18: ${{ secrets.NEUROMEM_PIN_18 }}
+          NEUROMEM_PIN_19: ${{ secrets.NEUROMEM_PIN_19 }}
+          NEUROMEM_PIN_20: ${{ secrets.NEUROMEM_PIN_20 }}
+          NEUROMEM_PIN_21: ${{ secrets.NEUROMEM_PIN_21 }}
+        run: bash .github/scripts/prepare-neuromem.sh 1
+      - &neuromem1
+        name: Restore pinned NeuroMem (2/4)
+        env:
+          NEUROMEM_PIN_22: ${{ secrets.NEUROMEM_PIN_22 }}
+          NEUROMEM_PIN_23: ${{ secrets.NEUROMEM_PIN_23 }}
+          NEUROMEM_PIN_24: ${{ secrets.NEUROMEM_PIN_24 }}
+          NEUROMEM_PIN_25: ${{ secrets.NEUROMEM_PIN_25 }}
+          NEUROMEM_PIN_26: ${{ secrets.NEUROMEM_PIN_26 }}
+          NEUROMEM_PIN_27: ${{ secrets.NEUROMEM_PIN_27 }}
+          NEUROMEM_PIN_28: ${{ secrets.NEUROMEM_PIN_28 }}
+          NEUROMEM_PIN_29: ${{ secrets.NEUROMEM_PIN_29 }}
+          NEUROMEM_PIN_30: ${{ secrets.NEUROMEM_PIN_30 }}
+          NEUROMEM_PIN_31: ${{ secrets.NEUROMEM_PIN_31 }}
+          NEUROMEM_PIN_32: ${{ secrets.NEUROMEM_PIN_32 }}
+          NEUROMEM_PIN_33: ${{ secrets.NEUROMEM_PIN_33 }}
+          NEUROMEM_PIN_34: ${{ secrets.NEUROMEM_PIN_34 }}
+          NEUROMEM_PIN_35: ${{ secrets.NEUROMEM_PIN_35 }}
+          NEUROMEM_PIN_36: ${{ secrets.NEUROMEM_PIN_36 }}
+          NEUROMEM_PIN_37: ${{ secrets.NEUROMEM_PIN_37 }}
+          NEUROMEM_PIN_38: ${{ secrets.NEUROMEM_PIN_38 }}
+          NEUROMEM_PIN_39: ${{ secrets.NEUROMEM_PIN_39 }}
+          NEUROMEM_PIN_40: ${{ secrets.NEUROMEM_PIN_40 }}
+          NEUROMEM_PIN_41: ${{ secrets.NEUROMEM_PIN_41 }}
+          NEUROMEM_PIN_42: ${{ secrets.NEUROMEM_PIN_42 }}
+          NEUROMEM_PIN_43: ${{ secrets.NEUROMEM_PIN_43 }}
+        run: bash .github/scripts/prepare-neuromem.sh 2
+      - &neuromem2
+        name: Restore pinned NeuroMem (3/4)
+        env:
+          NEUROMEM_PIN_44: ${{ secrets.NEUROMEM_PIN_44 }}
+          NEUROMEM_PIN_45: ${{ secrets.NEUROMEM_PIN_45 }}
+          NEUROMEM_PIN_46: ${{ secrets.NEUROMEM_PIN_46 }}
+          NEUROMEM_PIN_47: ${{ secrets.NEUROMEM_PIN_47 }}
+          NEUROMEM_PIN_48: ${{ secrets.NEUROMEM_PIN_48 }}
+          NEUROMEM_PIN_49: ${{ secrets.NEUROMEM_PIN_49 }}
+          NEUROMEM_PIN_50: ${{ secrets.NEUROMEM_PIN_50 }}
+          NEUROMEM_PIN_51: ${{ secrets.NEUROMEM_PIN_51 }}
+          NEUROMEM_PIN_52: ${{ secrets.NEUROMEM_PIN_52 }}
+          NEUROMEM_PIN_53: ${{ secrets.NEUROMEM_PIN_53 }}
+          NEUROMEM_PIN_54: ${{ secrets.NEUROMEM_PIN_54 }}
+          NEUROMEM_PIN_55: ${{ secrets.NEUROMEM_PIN_55 }}
+          NEUROMEM_PIN_56: ${{ secrets.NEUROMEM_PIN_56 }}
+          NEUROMEM_PIN_57: ${{ secrets.NEUROMEM_PIN_57 }}
+          NEUROMEM_PIN_58: ${{ secrets.NEUROMEM_PIN_58 }}
+          NEUROMEM_PIN_59: ${{ secrets.NEUROMEM_PIN_59 }}
+          NEUROMEM_PIN_60: ${{ secrets.NEUROMEM_PIN_60 }}
+          NEUROMEM_PIN_61: ${{ secrets.NEUROMEM_PIN_61 }}
+          NEUROMEM_PIN_62: ${{ secrets.NEUROMEM_PIN_62 }}
+          NEUROMEM_PIN_63: ${{ secrets.NEUROMEM_PIN_63 }}
+          NEUROMEM_PIN_64: ${{ secrets.NEUROMEM_PIN_64 }}
+          NEUROMEM_PIN_65: ${{ secrets.NEUROMEM_PIN_65 }}
+        run: bash .github/scripts/prepare-neuromem.sh 3
+      - &neuromem3
+        name: Restore pinned NeuroMem (4/4)
+        env:
+          NEUROMEM_PIN_66: ${{ secrets.NEUROMEM_PIN_66 }}
+          NEUROMEM_PIN_67: ${{ secrets.NEUROMEM_PIN_67 }}
+          NEUROMEM_PIN_68: ${{ secrets.NEUROMEM_PIN_68 }}
+          NEUROMEM_PIN_69: ${{ secrets.NEUROMEM_PIN_69 }}
+          NEUROMEM_PIN_70: ${{ secrets.NEUROMEM_PIN_70 }}
+          NEUROMEM_PIN_71: ${{ secrets.NEUROMEM_PIN_71 }}
+          NEUROMEM_PIN_72: ${{ secrets.NEUROMEM_PIN_72 }}
+          NEUROMEM_PIN_73: ${{ secrets.NEUROMEM_PIN_73 }}
+          NEUROMEM_PIN_74: ${{ secrets.NEUROMEM_PIN_74 }}
+          NEUROMEM_PIN_75: ${{ secrets.NEUROMEM_PIN_75 }}
+          NEUROMEM_PIN_76: ${{ secrets.NEUROMEM_PIN_76 }}
+          NEUROMEM_PIN_77: ${{ secrets.NEUROMEM_PIN_77 }}
+          NEUROMEM_PIN_78: ${{ secrets.NEUROMEM_PIN_78 }}
+          NEUROMEM_PIN_79: ${{ secrets.NEUROMEM_PIN_79 }}
+          NEUROMEM_PIN_80: ${{ secrets.NEUROMEM_PIN_80 }}
+          NEUROMEM_PIN_81: ${{ secrets.NEUROMEM_PIN_81 }}
+          NEUROMEM_PIN_82: ${{ secrets.NEUROMEM_PIN_82 }}
+          NEUROMEM_PIN_83: ${{ secrets.NEUROMEM_PIN_83 }}
+          NEUROMEM_PIN_84: ${{ secrets.NEUROMEM_PIN_84 }}
+          NEUROMEM_PIN_85: ${{ secrets.NEUROMEM_PIN_85 }}
+          NEUROMEM_PIN_86: ${{ secrets.NEUROMEM_PIN_86 }}
+          NEUROMEM_PIN_87: ${{ secrets.NEUROMEM_PIN_87 }}
+        run: bash .github/scripts/prepare-neuromem.sh 4
       - name: Initialize shared deployment receipt contract
         run: |
           git config --global url."https://github.com/".insteadOf git@github.com:
@@ -99,9 +208,18 @@ jobs:
             --ignore=tests/test_identity_eval.py
 
   install-linux-cpu:
+    # Only trusted refs authorized by the environment can fetch private source.
+    if: github.event_name != 'pull_request'
+    environment: twin-runtime-ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - *neuromem0
+      - *neuromem1
+      - *neuromem2
+      - *neuromem3
       - name: Install OS test dependencies
         run: sudo apt-get update && sudo apt-get install -y ripgrep
       - uses: actions/setup-python@v5
