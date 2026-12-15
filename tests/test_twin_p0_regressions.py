@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -272,7 +273,7 @@ def test_same_conversation_recalls_natural_experiment_number_without_llm(
 def test_system_prompt_contains_current_local_date(tmp_path: Path) -> None:
     settings = _settings(tmp_path, booking_timezone="Asia/Shanghai")
     prompt = build_system_prompt(settings)
-    expected = datetime.now().astimezone().date().isoformat()
+    expected = datetime.now(ZoneInfo(settings.booking_timezone)).date().isoformat()
 
     assert expected in prompt
     assert "Current date:" in prompt
@@ -294,7 +295,7 @@ def test_current_year_question_uses_authoritative_local_date_without_llm(
         )
     )
 
-    assert response.answer == str(datetime.now().astimezone().year)
+    assert response.answer == str(datetime.now(ZoneInfo(service._settings.booking_timezone)).year)
     assert llm.prompts == []
     interaction_step = next(
         step for step in response.workflow_trace if step.key == "interaction_understand"
@@ -341,7 +342,7 @@ def test_natural_current_date_questions_use_authoritative_local_date_without_llm
         )
     )
 
-    current_date = datetime.now().astimezone().date()
+    current_date = datetime.now(ZoneInfo(service._settings.booking_timezone)).date()
     if answer_kind == "iso":
         assert response.answer == current_date.isoformat()
     elif answer_kind == "weekday":
@@ -523,7 +524,7 @@ def test_owner_award_fact_check_is_date_grounded_and_conservative(tmp_path: Path
         )
     )
 
-    assert str(datetime.now().astimezone().year) in response.answer
+    assert str(datetime.now(ZoneInfo(service._settings.booking_timezone)).year) in response.answer
     assert "没有可靠证据支持该说法" in response.answer
     assert "资格不符" not in response.answer
     assert llm.prompts == []
