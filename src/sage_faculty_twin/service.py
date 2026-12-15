@@ -43,7 +43,7 @@ from .trace_context import bind_trace_event_sink
 from .analytics_store import ConversationAnalyticsStore
 from .retrieval_runtime import RetrievalRuntime
 from .chat_runtime import ChatRuntime
-from .evidence_ports import TwinEvidencePorts
+from .evidence_ports import TwinEvidencePorts, overlap_wiki_question
 from .deployment_receipts import DeploymentReceiptStore
 from .request_context import (
     RequestCancelledError,
@@ -1035,6 +1035,7 @@ class ChatWorkflowContext:
     source_audit_digest: str | None = None
     source_answer_plan: SourceAnswerPlan | None = None
     evidence_work: EvidenceWork | None = None
+    wiki_relation: tuple[str, str] | None = field(default=None, repr=False)
     answer_repair_attempted: bool = False
     system_prompt: str | None = None
     user_prompt: str | None = None
@@ -4571,6 +4572,7 @@ class FacultyTwinWorkflowSupport:
 
     def _prepare_source_answer(self, context: ChatWorkflowContext) -> None:
         started_at = perf_counter()
+        ports = None
         if context.evidence_work is None:
             _raise_if_request_cancelled()
             provider = getattr(self, "_evidence_runtime_provider", None)
@@ -4582,8 +4584,9 @@ class FacultyTwinWorkflowSupport:
                     if self._settings.llm_structured_output_backend == "chat_prompt":
                         from .chat_context import partition
                         options["requirements"] = partition(context.request.question)
+                    ports = TwinEvidencePorts(self, context)
                     context.evidence_work = runtime.run(context.request.question, self._source_plan_sources(context),
-                        TwinEvidencePorts(self, context), **options, public_context=self._settings.web_search_public_context, task=AnswerTask(
+                        ports, **options, public_context=self._settings.web_search_public_context, task=AnswerTask(
                             context.interaction_intent.task_mode or "facts",
                             context.interaction_intent.task_directive,
                             context.interaction_intent.experiment_directive) if context.interaction_intent else AnswerTask("facts"),
@@ -4605,6 +4608,8 @@ class FacultyTwinWorkflowSupport:
         context.workflow_action = "answer"
         context.decision_mode = "source_plan"
         self._validate_source_answer(context)
+        if ports is not None:
+            ports.publish_coverage()
         self._append_trace(
             context, key="source_audit", title="回答来源与完整性校验",
             summary="SAGE 围绕问题组织正文，逐句核对来源并检查漏答；完整来源保留在回答依据。",
@@ -8829,12 +8834,13 @@ class ParallelRetrievalStage(MapFunction):
     def execute(self, data: ChatWorkflowContext) -> ChatWorkflowContext:
         _raise_if_request_cancelled()
         remaining = request_remaining_seconds()
-        memory, knowledge = self._runtime.retrieve(
-            self._support,
-            memory=self._support.prepare_memory_retrieval(data),
-            knowledge=self._support.prepare_knowledge_retrieval(data),
-            timeout=remaining if remaining is not None else self._support._settings.chat_request_timeout_seconds,
-        )
+        memory_input = self._support.prepare_memory_retrieval(data)
+        knowledge_input = self._support.prepare_knowledge_retrieval(data)
+        with overlap_wiki_question(self._support, data, knowledge_input):
+            memory, knowledge = self._runtime.retrieve(
+                self._support, memory=memory_input, knowledge=knowledge_input,
+                timeout=remaining if remaining is not None else self._support._settings.chat_request_timeout_seconds,
+            )
         _raise_if_request_cancelled()
         self._support.apply_memory_result(data, memory)
         return self._support.apply_knowledge_result(data, knowledge)
@@ -9118,6 +9124,8 @@ class DigitalTwinService:
         self._feedback_finalizer = None
         self._feedback_closing = False
         self._llm_client = VllmChatClient(settings)
+        from .wiki_review import WikiReviewCache
+        self._llm_client._wiki_reviews = WikiReviewCache(settings)
         self._deployment_receipt_store = DeploymentReceiptStore(settings)
         self._deployment_receipt_store.sync_inbox()
         self._runtime_identity_provider = RuntimeIdentityProvider(
@@ -9416,7 +9424,12 @@ class DigitalTwinService:
 
         def observe(event):
             if delivery is not None:
+                begin = perf_counter()
                 broker.publish_execution(delivery.stream_id, event, guard=admission_guard)
+                elapsed = perf_counter() - begin
+                if elapsed > 0.5:
+                    _logger.warning("Twin slow execution event publish stage=%s ms=%.1f",
+                                    event.operator_key, elapsed * 1000)
             execution_events.append(event)
 
         observer = ExecutionObserver(observe, trace_id=delivery.stream_id if delivery else None)

@@ -4,6 +4,7 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from contextlib import contextmanager
 from threading import BoundedSemaphore
 
 from sage.runtime.evidence_coverage import COVERAGE_SYSTEM_PROMPT, coverage_response_format, decode_coverage_selection
@@ -34,6 +35,13 @@ class TwinEvidencePorts:
         self.selection = support._knowledge_selection_kwargs(self.request)
         self._basis = None
         self._review = {}
+        self._pending = {}
+
+    def publish_coverage(self):
+        # Only publish after the complete answer passed the source audit.
+        for key, wire in self._pending.items():
+            self.support._llm_client._wiki_reviews.put(key, wire)
+        self._pending.clear()
 
     def _call(self, system, payload, *, namespace, response_format, compose=False, reason=False):
         if self.support._settings.llm_structured_output_backend == "chat_prompt":
@@ -70,6 +78,9 @@ class TwinEvidencePorts:
             namespace=f"answer-scope:{request.digest}", response_format=scope_audit_format(request))
 
     def interpret_question(self, request):
+        early = getattr(self.context, "wiki_relation", None)
+        if early is not None and early[0] == request.digest:
+            return early[1]
         from sage.runtime.evidence_question import QUESTION_RELATION_PROMPT, question_relation_format
         return self._call(QUESTION_RELATION_PROMPT, request.payload,
             namespace=f"question-relation:{request.digest}", response_format=question_relation_format(request))
@@ -77,6 +88,30 @@ class TwinEvidencePorts:
     def assess(self, request):
         if request.purpose == "source_support":
             self._basis = request
+            cache = getattr(getattr(self.support, "_llm_client", None), "_wiki_reviews", None)
+            if cache is not None and self.support._settings.llm_structured_output_backend == "chat_prompt":
+                cache_key = cache.key(self, request)
+                if cache_key:
+                    from sage.runtime.evidence_coverage import InvalidEvidenceCoverage, validate_coverage
+                    from .request_context import request_runtime_diagnostics
+
+                    raise_if_request_cancelled()
+                    saved = cache.get(cache_key)
+                    metrics = request_runtime_diagnostics()
+                    if metrics is not None:
+                        metrics.record_cache_lookup(hit=saved is not None)
+                    if saved is not None:
+                        validate_coverage(request, saved)
+                        return saved
+                    wire = self._assess(request)
+                    try:
+                        assessment = validate_coverage(request, wire)
+                    except InvalidEvidenceCoverage:
+                        # Preserve SAGE's normal repair path. Never cache a rejection.
+                        return wire
+                    if not assessment.missing_ids:
+                        self._pending[cache_key] = wire
+                    return wire
         key = ("coverage", request.digest)
         if key in self._review:
             return self._review.pop(key)
@@ -155,10 +190,12 @@ class TwinEvidencePorts:
         """
         card = getattr(getattr(self.support, "_llm_client", None), "_chat_card", None) or {}
         basis = self._basis
+        hits = getattr(self.context, "knowledge_hits", ())
+        wiki_only = bool(hits) and all(hit.document_id.startswith("wiki::") for hit in hits)
         self._review.clear()
         if (basis is None or self.requires_final_audit
                 or self.support._settings.llm_structured_output_backend != "chat_prompt"
-                or not re.search("wiki", self.request.question, re.I)
+                or not (wiki_only or re.search("wiki", self.request.question, re.I))
                 or card.get("max_active_requests", 0) < self.support._settings.chat_max_inflight_requests + 2
                 or not _review_capacity.acquire(blocking=False)):
             return self._audit_reply(request)
@@ -236,3 +273,35 @@ class TwinEvidencePorts:
         payload = json.loads(request.payload)
         return self._call(EXPERIMENT_SYSTEM_PROMPT, json.dumps(payload, ensure_ascii=False),
             namespace=f"source-experiments:{request.digest}", response_format=experiment_response_format(request))
+
+
+@contextmanager
+def overlap_wiki_question(support, data, knowledge):
+    """The relation depends only on the question and public discipline.
+
+    Run it alongside a required evidence retrieval. Never send any documents
+    to the interpreter. Reuse only on the identical SAGE question digest.
+    """
+    plan = getattr(data, "adaptive_plan", None)
+    card = getattr(getattr(support, "_llm_client", None), "_chat_card", None) or {}
+    if (not card or not plan or not plan.evidence_required or not knowledge.needs_retrieval
+            or data.request.attachments or data.request.deep_thinking
+            or not ("wiki" in data.request.question.casefold()
+                    or data.request.knowledge_sources == ["wiki"]
+                    or re.fullmatch(r"《.+》主要讲了什么，适合解决哪些问题？", data.request.question))
+            or support._settings.llm_structured_output_backend != "chat_prompt"
+            or card.get("max_active_requests", 0) < support._settings.chat_max_inflight_requests + 2
+            or not _review_capacity.acquire(blocking=False)):
+        yield
+        return
+    try:
+        from sage.runtime.evidence_question import prepare_question_relation
+        request = prepare_question_relation(data.request.question, support._settings.web_search_public_context)
+        ports = TwinEvidencePorts(support, data)
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="wiki-question") as pool:
+            future = pool.submit(copy_context().run, ports.interpret_question, request)
+            yield
+            raise_if_request_cancelled()
+            data.wiki_relation = (request.digest, future.result())
+    finally:
+        _review_capacity.release()
