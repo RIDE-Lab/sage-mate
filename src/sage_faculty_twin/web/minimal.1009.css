@@ -254,7 +254,7 @@ select {
 
 .seed-chip {
     padding: 7px 11px;
-    border-color: var(--line);
+    border-color: #85857e;
     border-radius: 12px;
     background: var(--surface);
     color: var(--ink);
@@ -836,10 +836,6 @@ html[data-theme="dark"] select {
     color: var(--ink);
     background: var(--surface);
     border-color: var(--line-strong);
-}
-
-html[data-theme="dark"] .seed-chip {
-    border-color: var(--line);
 }
 
 html[data-theme="dark"] .seed-chip:hover {
