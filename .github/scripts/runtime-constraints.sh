@@ -16,8 +16,10 @@ with Path(sys.argv[1]).open("w") as out:
 PY
 torch_version=$(sed -n 's/^torch==//p' "$constraints")
 test -n "$torch_version"
-# Pip resolves transitive dependencies as part of the real quickstart install.
-python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version+cpu"
+# Only fetch the CPU wheel from PyTorch. Resolve its dependencies on PyPI.
+wheels=$(mktemp -d "$RUNNER_TEMP/torch-cpu.XXXXXXXX")
+python -m pip download --no-deps --dest "$wheels" --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version+cpu"
+python -m pip install --constraint "$constraints" "$wheels"/torch-*.whl
 echo "PIP_CONSTRAINT=$constraints" >> "$GITHUB_ENV"
 echo "PIP_LOG=$RUNNER_TEMP/runtime-pip.log" >> "$GITHUB_ENV"
 echo "CMAKE_BUILD_PARALLEL_LEVEL=2" >> "$GITHUB_ENV"
