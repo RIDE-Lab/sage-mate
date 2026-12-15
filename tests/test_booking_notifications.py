@@ -146,4 +146,5 @@ def test_admin_decision_retry_has_one_notification_intent(tmp_path, decision):
         rows, _ = store._notifications.journal.records()
         assert len(rows) == 2  # one new-booking mail and one admin-decision mail
         assert len(store.list_bookings()) == 1
-    finally: store.close()
+    finally:
+        store.close()

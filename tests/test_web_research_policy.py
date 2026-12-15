@@ -193,7 +193,6 @@ def test_search_operation_budget_is_distinct_from_provider_http_budget():
 
 def test_full_web_document_survives_provider_ranking_and_source_plan(monkeypatch):
     from sage_faculty_twin.models import WebSearchHit
-    from sage_faculty_twin.web_search import WebSearchResult
     text='Measured workload conditions and comparison. '*100
     client=WebSearchClient(timeout_seconds=8,max_results=3,tavily_api_key='fixture-only')
     monkeypatch.setattr('tavily.TavilyClient',lambda **_: SimpleNamespace(search=lambda *a,**kw:{
