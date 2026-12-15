@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from functools import lru_cache
 from pydantic import TypeAdapter
 from sage.runtime.execution_observation import ExecutionEvent
 
@@ -31,6 +32,11 @@ from sage.runtime.source_answer_plan import SourceAnswerBlock
 from .config import AppSettings
 from .models import BookingResponse, ChatAttachment, ChatRequest, WebSearchHit, EvidenceCoverageView
 from .profile_summarizer import ConversationProfileSummarizer
+
+
+@lru_cache(maxsize=1)
+def _events_adapter():
+    return TypeAdapter(list[ExecutionEvent])
 
 
 def _validate_owner_id(owner_id):
@@ -86,6 +92,7 @@ class ConversationMemoryRecord:
     answer_blocks: list[SourceAnswerBlock] = field(default_factory=list)
     execution_events: list[ExecutionEvent] = field(default_factory=list)
     evidence_coverage: EvidenceCoverageView | None = None
+    used_model: str | None = None
 
     def __post_init__(self):
         _validate_owner_id(self.owner_id)
@@ -97,6 +104,7 @@ class ConversationMemoryRecord:
     def to_dict(self) -> dict[str, object]:
         return {
             "memory_id": self.memory_id,
+            **({"used_model": self.used_model} if self.used_model else {}),
             **({"owner_id": self.owner_id} if self.owner_id is not None else {}),
             "conversation_id": self.conversation_id,
             "student_name": self.student_name,
@@ -123,6 +131,7 @@ class ConversationMemoryRecord:
     def from_dict(cls, payload: dict[str, object]) -> ConversationMemoryRecord:
         return cls(
             memory_id=str(payload["memory_id"]),
+            used_model=payload.get("used_model"),
             owner_id=payload.get("owner_id"),
             conversation_id=str(payload["conversation_id"]),
             student_name=str(payload["student_name"]),
@@ -136,7 +145,7 @@ class ConversationMemoryRecord:
                                if payload.get('evidence_coverage') is not None else None),
             answer_blocks=[SourceAnswerBlock(**item)
                            for item in payload.get("answer_blocks", [])],
-            execution_events=TypeAdapter(list[ExecutionEvent]).validate_python(payload.get("execution_events", [])),
+            execution_events=_events_adapter().validate_python(payload.get("execution_events", [])),
             workflow_action=str(payload["workflow_action"]),
             interaction_domain=(
                 str(payload["interaction_domain"]) if payload.get("interaction_domain") else None

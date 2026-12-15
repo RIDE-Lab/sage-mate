@@ -377,6 +377,7 @@ class ConversationHistoryListResponse(BaseModel):
 
 
 class ConversationExchangeResponse(BaseModel):
+    used_model: str | None = None
     booking_result: BookingResponse | None = None
     evidence_coverage: EvidenceCoverageView | None = None
     exchange_id: str

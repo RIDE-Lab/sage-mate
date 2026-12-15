@@ -11,7 +11,8 @@ import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import wraps
+from functools import wraps, lru_cache
+import sqlite3
 from uuid import uuid4
 
 import httpx
@@ -139,6 +140,27 @@ class SentenceTransformerTextEmbedder:
         return array
 
 
+def traced(operation):
+    @wraps(operation)
+    def run(self, *a, **kw):
+        start = time.perf_counter()
+        result = operation(self, *a, **kw)
+        if len(result):
+            logger.info(
+                json.dumps(
+                    dict(
+                        retrieval=operation.__name__,
+                        model=self._model_name,
+                        count=len(result),
+                        port=self._client.base_url.port,
+                        ms=round((time.perf_counter() - start) * 1000, 2),
+                    )
+                ),
+            )
+        return result
+
+    return run
+
 class OpenAITextEmbedder:
     """Authenticated OpenAI-compatible embedding client for SageVDB."""
 
@@ -161,6 +183,7 @@ class OpenAITextEmbedder:
     def encode(self, text: str, *, is_query: bool = False):
         return self.encode_many([text], is_query=is_query)[0]
 
+    @traced
     def encode_many(
         self,
         texts: list[str],
@@ -223,6 +246,7 @@ class OpenAIReranker:
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
 
+    @traced
     def rerank(self, query: str, documents: list[str]) -> list[float]:
         if not documents:
             return []
@@ -870,6 +894,25 @@ class LocalKnowledgeStore:
         self._deduplicate_loaded_documents()
 
     def _refresh_documents(self):
+        # Sample on an independent connection before snapshot. A concurrent
+        # commit invalidates the sample even if our snapshot missed it.
+        with self._mutation_lock:
+            catalog = self._catalog
+            catalog._assert_storage()
+            if getattr(self, "_watch_catalog", None) is not catalog:
+                con = sqlite3.connect(catalog.state_path.resolve().as_uri() + "?mode=ro",
+                                      uri=True, check_same_thread=False)
+                weakref.finalize(self, con.close)
+                self._watch = con
+                self._watch_catalog = catalog
+                self._seen = None
+            version = self._watch.execute("PRAGMA data_version").fetchone()[0]
+            if (version, self._catalog_revision) != self._seen:
+                self._read_documents()
+                self._seen = (version, self._catalog_revision)
+            catalog._assert_storage()
+
+    def _read_documents(self):
         revision, documents = self._catalog.snapshot()
         if revision != self._catalog_revision:
             self._documents = documents
@@ -2252,61 +2295,29 @@ def _matching_numbered_section_excerpt(
     return " ".join(content[start:section_end].split())[:limit].strip()
 
 
+@lru_cache(maxsize=64)
+def _patterns(terms):
+    parts = [
+        re.escape(t)
+        for t in sorted(terms, key=lambda x: -len(x))
+        if re.fullmatch("[\u4e00-\u9fff]{1,3}", t)
+    ]
+    return re.compile("|".join(parts)) if parts else None
+
+
 def _span_overlap_score(text: str, query_tokens: set[str]) -> float:
-    """Compute overlap score using maximal span deduplication.
+    """Prefer the longest match at each position and count each token once."""
+    terms = frozenset(query_tokens)
+    matches = {
+        x
+        for x in (m.lower() for m in re.findall("[A-Za-z0-9_]+", text))
+        if len(x) > 1 and x in terms
+    }
+    pattern = _patterns(terms)
+    if pattern:
+        matches.update(pattern.findall(text))
+    return float(sum(len(m) ** 2 for m in matches))
 
-    Instead of counting every overlapping n-gram token independently (which
-    inflates scores for Chinese text due to abundant bigrams), this function
-    identifies *maximal* matching spans and scores them by length squared,
-    rewarding longer, more specific matches over short, generic ones.
-    """
-    # Collect all matching spans as (start, end) tuples.
-    matching_spans: list[tuple[int, int]] = []
-
-    for match in re.finditer(r"[A-Za-z0-9_]+", text):
-        token = match.group().lower()
-        if len(token) > 1 and token in query_tokens:
-            matching_spans.append((match.start(), match.end()))
-
-    for char_span in re.finditer(r"[\u4e00-\u9fff]+", text):
-        s = char_span.group()
-        base = char_span.start()
-        for width in (3, 2, 1):
-            if len(s) < width:
-                continue
-            for index in range(len(s) - width + 1):
-                token = s[index : index + width]
-                if token in query_tokens:
-                    matching_spans.append((base + index, base + index + width))
-
-    if not matching_spans:
-        return 0.0
-
-    # Sort by start position, then by length descending.
-    matching_spans.sort(key=lambda span: (span[0], -(span[1] - span[0])))
-
-    # Greedily select non-overlapping maximal spans.
-    selected: list[tuple[int, int]] = []
-    consumed_end = -1
-    for start, end in matching_spans:
-        if start >= consumed_end:
-            selected.append((start, end))
-            consumed_end = end
-
-    # Score: length squared per span, but deduplicated by matched text.
-    # A document that mentions "SAGE" 130 times is not 130× more relevant
-    # than one that mentions it once — each unique matched token contributes
-    # at most once.  This prevents repetition-heavy documents from dominating
-    # relevance ranking and ensures index/reference documents that cover many
-    # different query terms score competitively.
-    seen_matched_text: set[str] = set()
-    score = 0.0
-    for start, end in selected:
-        matched = text[start:end].lower()
-        if matched not in seen_matched_text:
-            score += (end - start) ** 2
-            seen_matched_text.add(matched)
-    return score
 
 
 @dataclass(frozen=True)

@@ -106,6 +106,14 @@ def answer_language_mismatches_question(question: str, answer: str | None) -> bo
     """Reject long English boilerplate for a substantive Chinese question."""
     if not answer:
         return False
+    # Respect explicit target language. Keep the normal Chinese-answer
+    # guard for questions which merely mention an English document.
+    if re.search(
+        r"(?:译|翻译|改写|转换|转写|写)(?:成|为|到|作|至|回)?\s*英(?:语|文)|用英(?:语|文)(?:回答|回复|表达|作答|撰写)|(?:translate|reply|answer)\s+(?:in|into|to)\s+english\b",
+        question,
+        re.I,
+    ):
+        return not re.search("[a-zA-Z]", answer or "")
     question_cjk = len(re.findall(r"[\u4e00-\u9fff]", question))
     answer_text = answer.strip()
     # URLs and markdown source labels are transport metadata, not answer
