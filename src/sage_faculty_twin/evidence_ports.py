@@ -139,7 +139,7 @@ class TwinEvidencePorts:
 
     def supplement(self, queries):
         from .chat_context import recall_only
-        if self.support._settings.llm_structured_output_backend == "chat_prompt" and recall_only(self.context):
+        if recall_only(self.context) and getattr(getattr(self.support, "_settings", None), "llm_structured_output_backend", None) == "chat_prompt":
             return ()
         # The native SAGE coverage-gap branch may obtain public evidence once,
         # using ONLY the original approved current-question span. Internal

@@ -476,6 +476,10 @@ class LocalKnowledgeStore:
 
     def close(self, *, timeout=30):
         self._catalog.close(timeout=timeout)
+        with self._mutation_lock:
+            if getattr(self, "_watch", None) is not None:
+                self._watch.close()
+                self._watch = None
 
     def _has_persistent_projection(self):
         return self._backend in {"sagevdb", "neuromem"}
@@ -907,9 +911,11 @@ class LocalKnowledgeStore:
                 self._watch_catalog = catalog
                 self._seen = None
             version = self._watch.execute("PRAGMA data_version").fetchone()[0]
-            if (version, self._catalog_revision) != self._seen:
+            # An alternate snapshot provider can change independently of SQLite.
+            snapshot = catalog.snapshot
+            if (snapshot, version, self._catalog_revision) != self._seen:
                 self._read_documents()
-                self._seen = (version, self._catalog_revision)
+                self._seen = (snapshot, version, self._catalog_revision)
             catalog._assert_storage()
 
     def _read_documents(self):
