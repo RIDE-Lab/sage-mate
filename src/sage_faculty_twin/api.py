@@ -399,7 +399,15 @@ def _create_http_workflow(instance):
                 # after the first claim; observer admission waits are separate.
                 async with asyncio.timeout(budget):
                     await authorize(ingress)
-                    return await instance.answer(
+                    target = instance
+                    if ingress.chat_model:
+                        from .chat_models import bind_service
+                        cards = await _ready_models(instance)
+                        card = (cards or {}).get(ingress.chat_model)
+                        if not card:
+                            raise HttpWorkRejected("model_unavailable")
+                        target = bind_service(instance, card)
+                    return await target.answer(
                         ingress.request, delivery=ingress.delivery,
                         admin_session_reference=ingress.authority.admin_session,
                         admission_guard=admission_guard,
@@ -1630,6 +1638,59 @@ async def user_logout(response: Response) -> UserSessionResponse:
     return service.logout_user()
 
 
+async def _ready_models(instance):
+    client = instance._llm_client
+    return await asyncio.to_thread(client.chat_catalog.read, client)
+
+
+async def _catalog_status():
+    if not getattr(settings, "dynamic_chat_models", False):
+        return {}
+    cards = await _ready_models(service)
+    return {"dynamic_chat_models": True, "ready_models": list(cards or {}),
+            "model_name": settings.model_name if settings.model_name in (cards or {}) else None,
+            "catalog_available": cards is not None}
+
+
+@llm_app.get("/chat/models")
+async def chat_models():
+    if not getattr(settings, "dynamic_chat_models", False):
+        return JSONResponse({"enabled": False, "data": []}, headers=NO_STORE_HEADERS)
+    cards = await _ready_models(service)
+    if cards is None:
+        raise HTTPException(503, "暂时无法获取模型列表，请稍后重试。", headers=NO_STORE_HEADERS)
+    return JSONResponse({"enabled": True, "object": "list", "data": list(cards.values()),
+                         "default_model": settings.model_name if settings.model_name in cards else None},
+                        headers=NO_STORE_HEADERS)
+
+
+async def _select_chat_model(request, payload):
+    query = request.query_params.getlist("model")
+    if request.headers.get("content-type", "").startswith("multipart/"):
+        supplied = (await request.form()).getlist("model")
+    else:
+        body = await request.json()
+        supplied = [body["model"]] if "model" in body else []
+    if len(query) > 1 or len(supplied) > 1 or (query and supplied and query != supplied):
+        raise HTTPException(400, "模型选择重复或不一致。")
+    if not getattr(settings, "dynamic_chat_models", False):
+        if query or supplied:
+            raise HTTPException(400, "此服务未启用模型切换。")
+        return None, payload
+    name = (query or supplied or [settings.model_name])[0]
+    cards = await _ready_models(service)
+    if cards is None:
+        raise HTTPException(503, "模型目录暂不可用。")
+    if not isinstance(name, str) or name not in cards:
+        raise HTTPException(400, "所选模型不可用，请重新选择。")
+    from .chat_models import remaining
+    if remaining([payload.question], cards[name]["max_model_len"]) < 64:
+        raise HTTPException(413, "当前模型的上下文窗口不足，请缩短问题或选择其他模型。")
+    if not cards[name]["supports_thinking"]:
+        payload = payload.model_copy(update={"deep_thinking": False, "deep_thinking_explicit": False})
+    return name, payload
+
+
 @llm_app.get("/health")
 async def health(response: Response) -> dict[str, object]:
     if not service.is_initialized():
@@ -1660,12 +1721,13 @@ async def health(response: Response) -> dict[str, object]:
         ),
         "model_name": snapshot.get("model_name", settings.model_name or "sage-auto"),
         "slack_readiness": _slack_readiness(),
+        **await _catalog_status(),
     }
 
 
 @llm_app.get("/admin/health")
 async def admin_health(_: dict = Depends(require_admin_session)) -> dict[str, object]:
-    return service.health()
+    return {**service.health(), **await _catalog_status()}
 
 
 @llm_app.get("/stack/versions")
@@ -1681,6 +1743,8 @@ async def stack_versions() -> dict[str, str]:
         for key in ("model_name", "engine_image", "npu_devices"):
             if snapshot.get(key):
                 payload[key] = str(snapshot[key])
+    if getattr(settings, "dynamic_chat_models", False):
+        payload["model_name"] = (await _catalog_status())["model_name"] or ""
     return payload
 
 
@@ -2070,6 +2134,7 @@ async def chat(
     )
     stage_started = time.perf_counter()
     payload = await _parse_chat_request(raw_request)
+    chat_model, payload = await _select_chat_model(raw_request, payload)
     timing.budget_seconds = _chat_execution_budget(payload, policy=service._settings)
     identity = await asyncio.to_thread(_resolve_chat_identity,
         raw_request,
@@ -2126,7 +2191,7 @@ async def chat(
         tokens=lab_member_api_token_store, guests=service._guest_identity_store)
     try:
         authority = await asyncio.to_thread(resolver.capture, raw_request, identity, payload)
-        ingress = HttpIngress(request_id=request_id or timing.trace_id, request=payload, authority=authority)
+        ingress = HttpIngress(request_id=request_id or timing.trace_id, request=payload, authority=authority, chat_model=chat_model)
         stage_started = time.perf_counter()
         await http_workflow.admit(ingress)
         response = await http_workflow.wait(ingress, timeout=max(0, timing.remaining_seconds()),

@@ -524,6 +524,11 @@
                         accept=".pdf,.txt,.md,.csv,.json,.py,.yaml,.yml,.log,text/plain,text/markdown,text/csv,application/json,application/pdf" />
                     <div class="composer-inner">
                         <div class="sage-companion-lane" aria-hidden="true"></div>
+                        <div class="twin-model-bar" hidden>
+                            <label for="twin-chat-model">对话模型</label>
+                            <select id="twin-chat-model" style="max-width: min(48vw, 22rem)" aria-describedby="twin-model-note" disabled><option value="">正在获取模型</option></select>
+                            <span id="twin-model-note" style="overflow-wrap: anywhere" role="status">下一条消息生效</span>
+                        </div>
                         <div class="composer-row">
                             <button type="button" id="composer-upload-button"
                                 class="composer-plus-button" aria-label="上传材料" title="上传材料">
@@ -1483,7 +1488,7 @@
     </section>
 
     <script src="./companion.js" defer></script>
-    <script src="./app.4222.js?rev=generic-experiment-20261126" defer></script>
+    <script src="./app.4222.js?rev=chat-models-48802d3431b0" defer></script>
 </body>
 
 </html>

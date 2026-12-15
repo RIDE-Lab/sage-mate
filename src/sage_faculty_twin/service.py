@@ -121,6 +121,13 @@ from .answer_rendering import (
     render_sage_vllm_comparison,
 )
 from .context_routing import (
+    _HISTORY_RULE,
+    _ROUTE_QUESTION,
+    _history_text,
+    _literal_recall,
+    _local_calculation,
+    _needs_prior_turn,
+    _repeat_supplied_value,
     expand_followup_question,
     is_light_request,
     looks_like_contextual_follow_up,
@@ -1795,6 +1802,18 @@ class FacultyTwinWorkflowSupport:
         if context.workflow_action == "admin_add_knowledge":
             return context
 
+        if (context.route == "answer" and getattr(getattr(self, "_llm_client", None), "_chat_card", None)
+                and len(context.request.question) <= 180 and _ROUTE_QUESTION.search(context.request.question)):
+            context.used_model = "runtime-identity-provider"
+            context.answer = (
+                f"我是{self._settings.owner_name}的数字分身。本轮选中的对话模型是 {self._llm_client.model_name}。"
+                "本条说明来自应用选择记录，未调用模型推理。"
+            )
+            self._append_knowledge_trace(context, key="knowledge_retrieve", title="读取模型选择",
+                                         summary="已读取本轮模型选择。", detail="无需推理。",
+                                         duration_ms=self._elapsed_ms(started_at))
+            return context
+
         if context.route == "answer" and is_runtime_identity_query(context.request.question):
             identity = self._runtime_identity_provider.snapshot()
             context.runtime_identity = identity
@@ -1822,6 +1841,18 @@ class FacultyTwinWorkflowSupport:
 
         # --- Determine whether knowledge retrieval should run ---
         needs_retrieval = context.needs_retrieval
+        local_task = (_repeat_supplied_value(context.request)
+                      or _local_calculation(context.request, context.recent_session_context)
+                      or (_literal_recall(context.request.question.strip()) and context.recent_session_context))
+        if (local_task and context.request.web_mode != "always" and not context.request.web_search
+                and not context.request.attachments and not context.request.slack_channel_context
+                and context.request.knowledge_sources is None and context.route == "answer"
+                and not (context.web_decision and context.web_decision.allowed)):
+            self._append_knowledge_trace(
+                context, key="knowledge_retrieve", title="知识检索",
+                summary="使用当前问题和会话中已给出的内容。", detail="无需查询外部资料。",
+                status="skipped", duration_ms=self._elapsed_ms(started_at))
+            return context
         context.web_decision = context.web_decision or self._decide_web_research(context)
         explicit_web = context.web_decision.allowed
         context.request = context.request.model_copy(update={"web_search": explicit_web})
@@ -2951,6 +2982,9 @@ class FacultyTwinWorkflowSupport:
                     f"背景：{context.request.course_context.strip()}\n\n"
                     f"问题：{answer_user_prompt}"
                 )
+            if _repeat_supplied_value(context.request):
+                answer_user_prompt = context.request.question.strip()
+                answer_system_prompt += " 仅原样复述本条消息中用户给出的值，不添加解释或资料。"
             answer_prompt = PromptEnvelope(
                 original_question=context.prompt_envelope.original_question,
                 system_prompt=answer_system_prompt,
@@ -2961,6 +2995,8 @@ class FacultyTwinWorkflowSupport:
             )
             answer_system_prompt = answer_prompt.system_prompt
             answer_user_prompt = answer_prompt.user_prompt
+        if getattr(getattr(self, "_llm_client", None), "_chat_card", None):
+            answer_system_prompt += "\n" + _HISTORY_RULE
         repaired = False
         try:
             _raise_if_request_cancelled()
@@ -4250,7 +4286,7 @@ class FacultyTwinWorkflowSupport:
         kwargs: dict[str, Any] = {}
         policy_context = self._build_llm_serving_policy_context(context)
         model_name = str(getattr(self._llm_client, "model_name", "") or "").lower()
-        reliable_streaming = "glm-4" not in model_name
+        reliable_streaming = (getattr(getattr(self, "_llm_client", None), "_chat_card", None) or {}).get("streaming", "glm-4" not in model_name)
 
         engine_thinking = enable_thinking and self._model_supports_native_thinking()
         if (
@@ -4399,6 +4435,8 @@ class FacultyTwinWorkflowSupport:
             return False
         question = context.request.question
         lowered = question.lower()
+        if _repeat_supplied_value(context.request):
+            return True
         faculty_grounding_markers = (
             "张老师",
             "课题组",
@@ -4635,7 +4673,9 @@ class FacultyTwinWorkflowSupport:
                 if context.evidence_work is not None else []
             ),
             owner_name=context.owner_name,
-            used_model=context.used_model,
+            used_model=("sage-fast-path" if getattr(getattr(self, "_llm_client", None), "_chat_card", None)
+                        and not self._llm_client._chat_generated and context.used_model == self._llm_client.model_name
+                        else context.used_model),
             exchange_id=(
                 context.persisted_memory_record.memory_id
                 if context.persisted_memory_record is not None
@@ -5812,6 +5852,9 @@ class FacultyTwinWorkflowSupport:
             exclude_question=str(getattr(request, "question", "") or ""),
             limit=limit,
         )
+        dynamic = getattr(getattr(self, "_llm_client", None), "_chat_card", None)
+        if dynamic:
+            digest_text = _history_text(digest_text)
         if not digest_text and not recent_records:
             return ""
 
@@ -5821,7 +5864,8 @@ class FacultyTwinWorkflowSupport:
         if recent_records:
             sections.append("Immediate session context (same conversation):")
             for index, record in enumerate(reversed(recent_records), start=1):
-                sections.append(f"{index}. User: {record.question}\nAssistant: {record.answer}")
+                answer = _history_text(record.answer) if dynamic else record.answer
+                sections.append(f"{index}. User: {record.question}\nAssistant: {answer}")
         return "\n".join(sections) + "\n"
 
 
@@ -7476,7 +7520,9 @@ class FacultyTwinWorkflowSupport:
         question: str,
         recent_session_context: str | None,
     ) -> bool:
-        return looks_like_contextual_follow_up(question, recent_session_context)
+        return looks_like_contextual_follow_up(question, recent_session_context) or bool(
+            recent_session_context and _needs_prior_turn(question)
+        )
 
     def _looks_like_collaboration_preparation_question(self, question: str) -> bool:
         lowered = question.lower()
@@ -7658,12 +7704,16 @@ class FacultyTwinWorkflowSupport:
         if short_term_hits:
             sections.append("Recent conversation memory:")
             for index, hit in enumerate(short_term_hits, start=1):
-                sections.append(f"{index}. {hit.summary}")
+                summary = _history_text(hit.summary) if getattr(getattr(self, "_llm_client", None), "_chat_card", None) else hit.summary
+                if summary:
+                    sections.append(f"{index}. {summary}")
 
         if long_term_hits:
             sections.append("Stable student profile memory:")
             for index, hit in enumerate(long_term_hits, start=1):
-                sections.append(f"{index}. {hit.summary}")
+                summary = _history_text(hit.summary) if getattr(getattr(self, "_llm_client", None), "_chat_card", None) else hit.summary
+                if summary:
+                    sections.append(f"{index}. {summary}")
 
         return "\n".join(sections) + "\n"
 
