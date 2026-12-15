@@ -10,6 +10,8 @@ from sage.runtime.execution_observation import ExecutionEvent
 from sage.runtime.work_observation import WorkEvent
 from sage.runtime.work_status import WorkRequestStatus
 
+from .config import settings as _settings
+
 
 class ChatAttachment(BaseModel):
     file_name: str = Field(min_length=1, max_length=256)
@@ -24,7 +26,7 @@ class ChatRequest(BaseModel):
     owner_id: str | None = Field(default=None, pattern=r"^(account|api_token|guest|slack):[A-Za-z0-9_-]{1,128}$")
     student_name: str = Field(min_length=1, max_length=128)
     student_email: str | None = Field(default=None, max_length=256)
-    question: str = Field(min_length=1, max_length=4000)
+    question: str = Field(min_length=1, max_length=65536 if _settings.dynamic_chat_models else 4000)
     # Requested origins narrow authorization; [] deliberately retrieves nothing.
     knowledge_sources: list[Literal['wiki', 'private']] | None = None
     course_context: str | None = Field(default=None, max_length=512)

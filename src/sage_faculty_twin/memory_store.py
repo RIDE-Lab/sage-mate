@@ -1277,9 +1277,9 @@ class NeuroMemConversationStore:
             for payload in records:
                 entry_id = rebuilt.insert(payload["text"], payload.get("metadata") or {})
                 current = rebuilt.storage.get(entry_id)
-                for field in ("created_at", "updated_at"):
-                    if field in payload:
-                        current[field] = payload[field]
+                for timestamp in ("created_at", "updated_at"):
+                    if timestamp in payload:
+                        current[timestamp] = payload[timestamp]
                 rebuilt.storage.put(entry_id, current)
             durable.initialize_once("legacy-record-reconstruction-v1", rebuilt.export_state())
             existing = durable.load()
@@ -1402,9 +1402,21 @@ class NeuroMemConversationStore:
                 self._default_collection_index_config(index_type),
             )
 
-        for data_id in collection.storage.keys():
-            for index_name in list(collection.indexes.keys()):
-                collection.insert_to_index(str(data_id), index_name)
+        # Restore the same BM25 corpus in storage order. Build the full index
+        # once before publishing this collection. Live writes retain eager mode.
+        batch = [x for x in collection.indexes.values()
+                 if type(x).__name__ == "BM25Index" and callable(getattr(x, "flush", None)) and getattr(x, "rebuild_mode", None) == "eager"]
+        for x in batch:
+            x.rebuild_mode = "deferred"
+        try:
+            for data_id in collection.storage.keys():
+                for index_name in list(collection.indexes.keys()):
+                    collection.insert_to_index(str(data_id), index_name)
+            for x in batch:
+                x.flush()
+        finally:
+            for x in batch:
+                x.rebuild_mode = "eager"
 
         if index_metadata_migrated:
             self._persist_collection(collection, self._collections_dir / name)

@@ -36,6 +36,7 @@ class HttpWorkRejected(RuntimeError):
 def public_http_failure(code):
     """One safe public contract shared by HTTP errors and durable SSE errors."""
     return {
+        "model_unavailable": (503, "所选模型已下线或暂不可用，请重新选择。"),
         "model_response_timeout": (504, "本轮等待模型响应超时，未获得完整回答；系统不会因此自动重新生成或重复提交操作。"),
         "model_output_incomplete": (503, "本轮生成未完成。可在详情中查看失败步骤。"),
         "answer_execution_failed": (503, "本轮处理失败，未获得完整回答；系统已保留失败状态，不会因此重复提交操作。"),
@@ -55,6 +56,7 @@ class HttpIngress(BaseModel):
     request_id: str = Field(min_length=1, max_length=128)
     request: ChatRequest
     authority: HttpAuthority
+    chat_model: str | None = Field(default=None, min_length=1, max_length=256)
 
     @model_validator(mode="after")
     def owned_request(self):
@@ -259,13 +261,8 @@ class HttpWorkflow:
 
     @staticmethod
     def _input_identity(payload):
-        # V1 requests written before source selection omit this optional field.
-        # Missing and null both mean unspecified, but [] and explicit scopes
-        # remain distinct. Preserve every other byte-level JSON value/field.
-        request = dict(payload["request"])
-        if request.get("knowledge_sources") is None:
-            request.pop("knowledge_sources", None)
-        return {**payload, "request": request}
+        from .chat_models import work_input_identity
+        return work_input_identity(payload)
 
     async def wait(self, ingress, *, timeout, start_timeout=None):
         ingress = HttpIngress.model_validate_json(ingress.model_dump_json())

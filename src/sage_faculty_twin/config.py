@@ -20,6 +20,7 @@ class AppSettings(BaseSettings):
     owner_name: str = Field(default="张书豪")
     owner_role: str = Field(default="华中科技大学计算机学院教师")
     model_name: str = Field(default="")
+    dynamic_chat_models: bool = False
     llm_base_url: str = Field(default="http://127.0.0.1:8000/v1")
     llm_api_mode: Literal["chat_completions", "responses"] = Field(
         default="chat_completions",

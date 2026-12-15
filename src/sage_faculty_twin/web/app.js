@@ -499,6 +499,150 @@ let conversationFollowingLatest = false;
 let sessionTokenTotal = 0;
 let activeWorkflowStream = null;
 let activeWorkflowRequestId = null;
+const twinChatModel = document.getElementById("twin-chat-model");
+const twinModelNote = document.getElementById("twin-model-note");
+const twinChatModelKey = "sageMate.chat.model.v1";
+let twinSavedThinking = Boolean(deepThinkingCheckbox?.checked);
+let twinModels = new Map();
+let twinPreferred = "";
+let twinRefreshPending = false;
+let twinCatalogUpdated = 0;
+
+function selectedTwinModel() {
+    return twinChatModel?.value || "";
+}
+
+function applyTwinModel() {
+    const id = selectedTwinModel();
+    const model = twinModels.get(id);
+    if (deepThinkingCheckbox) {
+        if (!deepThinkingCheckbox.disabled) twinSavedThinking = deepThinkingCheckbox.checked;
+        deepThinkingCheckbox.disabled = !model?.supports_thinking;
+        deepThinkingCheckbox.checked = !deepThinkingCheckbox.disabled && twinSavedThinking;
+        syncDeepThinkingPresentation();
+    }
+    if (chatSubmitButton && !activeChatAbortController) chatSubmitButton.disabled = !model;
+    // Health reports the service configuration, not the model for a conversation.
+    const next = id ? `下条消息 · ${id}` : "待选择模型";
+    if (poweredByModelName) {
+        poweredByModelName.textContent = next;
+        poweredByModelName.parentElement.title = "每次回复单独标明实际使用的模型";
+    }
+    if (modelPill) modelPill.textContent = next;
+    const drawer = document.querySelector("#view-model-name .status-value");
+    if (drawer) drawer.textContent = drawer.title = id || "待选择";
+    if (!model) {
+        twinChatModel.removeAttribute("title");
+        twinModelNote.textContent = twinPreferred
+            ? `${twinPreferred} 已下线，请重选或等待恢复` : "正在等待模型就绪";
+    } else {
+        const notes = ["下一条消息生效"];
+        if (model.max_model_len) notes.push(`上下文 ${model.max_model_len} tokens`);
+        twinModelNote.textContent = notes.join(" · ");
+        twinChatModel.title = [
+            ...(model.max_output_tokens ? ["输出上限 " + model.max_output_tokens + " tokens，受上下文余量限制"] : []),
+            model.supports_thinking ? "支持深度思考" : "不支持深度思考",
+            model.supports_tools ? "支持原生工具调用" : "不支持原生工具调用",
+        ].join(" · ");
+    }
+}
+
+function rememberTwinModel(id) {
+    twinPreferred = id;
+    try { sessionStorage.setItem(twinChatModelKey, id); } catch { /* private tab */ }
+}
+
+async function refreshTwinModels() {
+    if (!twinChatModel || twinRefreshPending || document.hidden) return;
+    twinRefreshPending = true;
+    try {
+        const result = await apiRequest("/chat/models", { timeoutMs: 5000, cache: "no-store" });
+        if (!Array.isArray(result?.data)) throw new Error("Invalid model catalog");
+        const models = new Map();
+        for (const row of result.data) {
+            if (row?.ready === false || (row?.object && row.object !== "model")) continue;
+            if (typeof row?.id !== "string" || !row.id.trim()) throw new Error("Invalid model id");
+            models.set(row.id, {
+                max_model_len: Number.isSafeInteger(row.max_model_len) && row.max_model_len > 0 ? row.max_model_len : null,
+                max_output_tokens: Number.isSafeInteger(row.max_output_tokens) && row.max_output_tokens > 0 ? row.max_output_tokens : null,
+                supports_thinking: row.supports_thinking === true,
+                supports_tools: row.supports_tools === true,
+            });
+        }
+        const unchanged = twinCatalogUpdated && JSON.stringify([...models]) === JSON.stringify([...twinModels]);
+        twinCatalogUpdated = Date.now();
+        if (unchanged && !twinModelNote.dataset.stale) return;
+        delete twinModelNote.dataset.stale;
+        twinModels = models;
+        // Select once on a fresh tab. A missing preference must never silently route elsewhere.
+        if (!twinPreferred && models.size) {
+            rememberTwinModel(models.has(result.default_model) ? result.default_model : models.keys().next().value);
+        }
+        const selected = models.has(twinPreferred) ? twinPreferred : "";
+        const choices = Array.from(models.keys(), id => new Option(id, id));
+        if (!selected) {
+            const prompt = new Option(models.size ? "请选择模型" : "暂无可用模型", "");
+            prompt.disabled = true;
+            choices.unshift(prompt);
+        }
+        twinChatModel.replaceChildren(...choices);
+        twinChatModel.value = selected;
+        twinChatModel.disabled = !models.size;
+        applyTwinModel();
+    } catch {
+        twinModelNote.dataset.stale = "1";
+        if (!twinCatalogUpdated || Date.now() - twinCatalogUpdated >= 30000) {
+            twinCatalogUpdated = 0;
+            twinModels.clear();
+            twinChatModel.replaceChildren(new Option("正在重试", ""));
+            twinChatModel.disabled = true;
+            applyTwinModel();
+        }
+        twinModelNote.textContent = "列表刷新失败，正在重试";
+    } finally {
+        twinRefreshPending = false;
+    }
+}
+
+function enableTwinPicker() {
+    if (!twinChatModel || !twinChatModel.closest(".twin-model-bar").hidden) return;
+    twinChatModel.closest(".twin-model-bar").hidden = false;
+    try { twinPreferred = sessionStorage.getItem(twinChatModelKey) || ""; } catch { /* private tab */ }
+    twinChatModel.addEventListener("change", () => {
+        const id = selectedTwinModel();
+        if (twinModels.has(id)) rememberTwinModel(id);
+        applyTwinModel();
+        if (twinModelNote.dataset.stale) void refreshTwinModels();
+    });
+    applyTwinModel();
+    queueMicrotask(refreshTwinModels);
+    setInterval(refreshTwinModels, 10000);
+    document.addEventListener("visibilitychange", refreshTwinModels);
+    globalThis.addEventListener("online", refreshTwinModels);
+}
+
+function showTwinAnswerModel(container, response) {
+    if (!container || !twinChatModel || twinChatModel.closest(".twin-model-bar").hidden) return;
+    container.querySelector(".twin-answer-model")?.remove();
+    const actual = typeof response.used_model === "string" ? response.used_model.trim() : "";
+    const requested = container.dataset.requestedModel;
+    const labels = [];
+    if (actual) {
+        const local = ["runtime-identity-provider", "sage-fast-path", "sage-policy-fast-path",
+            "sage-policy-access-boundary", "policy-boundary"].includes(actual);
+        labels.push(local ? "本地处理" : `模型 ${actual}`);
+        if (!local && requested && actual !== requested) labels.push(`与所选的 ${requested} 不符`);
+    }
+    if (response.finish_reason === "length") labels.push("已达到输出上限，回答可能不完整");
+    if (response.finish_reason === "content_filter") labels.push("部分内容已被过滤");
+    if (!labels.length) return;
+    const summary = document.createElement("div");
+    summary.className = "message-processing-meta twin-answer-model";
+    summary.style.overflowWrap = "anywhere";
+    summary.textContent = labels.join(" · ");
+    container.querySelector(".message-frame")?.prepend(summary);
+}
+
 let activeChatAbortController = null;
 let activeChatUserCancelled = false;
 let activeChatCancellationPromise = null;
@@ -1449,7 +1593,7 @@ const WIKI_QUESTION_PROFILES = {
         context: "组内研究 · 假设与实验设计",
         questions: [
             ["推理状态管理有哪些值得验证的研究问题？", /推理状态管理开放研究问题/],
-            ["分析实验结果", "请先问我的研究问题、基线、指标和实际结果，再帮我组织实验分析；在这些信息不足时不要假设实验主题。", /Benchmark|开放研究问题|端到端验收/],
+            ["请先问我的研究问题、基线、指标和实际结果，再帮我组织实验分析；在这些信息不足时不要假设实验主题。", /Benchmark|开放研究问题|端到端验收/],
             ["KV Cache 迁移和重计算，什么时候各自更划算？", /推理状态管理|分布式推理|KV Cache/],
             ["评测 RAG 系统时，怎样同时检查效果和性能？", /RAG 系统/],
             ["怎样判断一个实验假设是否真的被证伪？", /好的研究问题|开放研究问题/],
@@ -2925,6 +3069,13 @@ chatForm.addEventListener("submit", async (event) => {
     pendingChatRetry = null;
     if (retry && (retry.payload.conversation_id !== activeConversationId
         || retry.account !== currentUserAccountEmail)) return;
+    const submittedModel = retry ? retry.payload.model : selectedTwinModel();
+    if (twinChatModel && !twinChatModel.closest(".twin-model-bar").hidden &&
+        (!submittedModel || !twinModels.has(submittedModel))) {
+        void refreshTwinModels();
+        twinModelNote.textContent = "模型尚未就绪，请重新选择后发送。";
+        return;
+    }
     const effectiveQuestion = normalizeCodeAssistantQuestion(question);
 
     // If onboarding is active, wrap user's answer with the step template
@@ -2974,6 +3125,7 @@ chatForm.addEventListener("submit", async (event) => {
             ? normalizeCodeApprovalMode(currentCodeApprovalMode)
             : "ask",
     };
+    if (submittedModel) payload.model = submittedModel;
     const submittedFiles = retry?.files || [...pendingChatAttachments];
     const submittedAttachments = submittedFiles.map((file) => ({
         fileName: file.name,
@@ -2994,6 +3146,7 @@ chatForm.addEventListener("submit", async (event) => {
         state: "pending",
         startedAt: answerStartedAt,
     });
+    if (submittedModel && pendingMessage) pendingMessage.dataset.requestedModel = submittedModel;
     chatRetryContexts.set(pendingMessage, { payload: structuredClone(payload), files: submittedFiles,
         requestId: workflowRequestId, account: currentUserAccountEmail,
         message: pendingMessage, questionMessage, originalQuestion: question });
@@ -3066,6 +3219,7 @@ chatForm.addEventListener("submit", async (event) => {
                     activeWorkEvents,
                     data.evidence_coverage || null
                 );
+                showTwinAnswerModel(pendingMessage, data);
                 noteConversationAnswerPreview(data.answer);
                 updateTokenUsageBadge(data.token_usage || null);
                 persistActiveConversationSnapshot();
@@ -3153,6 +3307,7 @@ chatForm.addEventListener("submit", async (event) => {
         activeChatAbortController = null;
     }
     activeChatUserCancelled = false;
+    if (twinChatModel && !twinChatModel.closest(".twin-model-bar").hidden) applyTwinModel();
 
 });
 
@@ -3744,6 +3899,10 @@ async function refreshStatus() {
         renderTopbarLiveStatus(mergedData);
         renderOnlineOverview(mergedData);
         renderLlmMetrics(mergedData);
+        if (mergedData.dynamic_chat_models) {
+            enableTwinPicker();
+            applyTwinModel();
+        }
     } catch (error) {
         const hasRecentSnapshot =
             lastHealthyStatusSnapshot
@@ -3781,7 +3940,7 @@ function normalizePoweredByVersion(rawVersion) {
 
 function renderPoweredByVersions(data) {
     if (poweredByModelName) {
-        poweredByModelName.textContent = data?.model_name || "模型未配置";
+        poweredByModelName.textContent = selectedTwinModel() || data?.model_name || "模型未配置";
         poweredByModelName.parentElement?.setAttribute(
             "title",
             [data?.model_name, data?.engine_image, data?.npu_devices ? `NPU ${data.npu_devices}` : ""]
@@ -4102,7 +4261,9 @@ function renderOnlineOverview(data, errorMessage = "") {
         ["累计问答", `${formatCount(data.conversation_memory_records)} 条记录`],
         ["知识库资料", `${formatCount(data.knowledge_documents)} 篇`],
         ["待跟进事项", `${formatCount(data.follow_up_dispatch_due)} 个`],
-        ["模型名称", data.model_name || "未配置"],
+        ["就绪模型", data.catalog_available === false ? "列表暂不可用"
+            : Array.isArray(data.ready_models) ? (data.ready_models.join("、") || "暂无")
+            : (data.model_name || "待选择")],
         ["模型请求", modelSummary.headline],
         ["成功率", modelSummary.successRate],
         ["最近成功", modelSummary.lastSuccess],
@@ -7997,6 +8158,7 @@ function renderConversationTranscript(transcript) {
         const message = appendMessage("assistant", assistantLabel, exchange.answer, {answerBlocks: exchange.answer_blocks || []});
         renderAssistantMessage(message, exchange.answer, [], [], [], exchange.booking_result || null, false,
             exchange.exchange_id, [], false, exchange.answer_blocks || [], exchange.execution_events || [], exchange.work_events || [], exchange.evidence_coverage || null);
+        showTwinAnswerModel(message, exchange);
     });
     hydrateConversationInteractiveState();
     hideOnboardingCard();
@@ -11082,6 +11244,7 @@ function handleWorkflowStreamEvent(payload) {
                 activeWorkEvents,
                 response.evidence_coverage || null
             );
+            showTwinAnswerModel(pending, response);
             // Some SSE deployments publish answer_done before post-answer
             // evidence is attached. Do not prevent the canonical /chat
             // response from repainting the bubble with Support references.

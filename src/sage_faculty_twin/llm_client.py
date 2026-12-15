@@ -226,10 +226,14 @@ class _InteractionIntentPayload(BaseModel):
 
 
 class VllmChatClient:
+    _chat_card = None
     supports_fast_intent_bypass = True
 
     def __init__(self, settings: AppSettings) -> None:
         self._settings = settings
+        from .chat_models import ModelCatalog
+
+        self.chat_catalog = ModelCatalog()
         self._client = self._build_completion_client()
         # Intent classification client: use a smaller/faster model when configured.
         intent_base_url = self._settings.intent_llm_base_url or self._settings.llm_base_url
@@ -376,6 +380,8 @@ class VllmChatClient:
     @property
     def supports_native_tool_calling(self) -> bool:
         """Whether tool schemas may be sent directly to the upstream server."""
+        if self._chat_card:
+            return self._chat_card["supports_tools"]
         return self._settings.llm_tool_calling_mode == "native"
 
     def _select_model_record(self, models: Any) -> dict[str, Any] | None:
@@ -385,6 +391,8 @@ class VllmChatClient:
         records = [record for record in models if isinstance(record, dict) and record.get("id")]
         if not records:
             return None
+        if self._chat_card:
+            return next((r for r in records if r["id"] == self._chat_card["id"]), None)
         for preferred in (self._settings.model_name, getattr(self, "model_name", "")):
             if preferred:
                 match = next((record for record in records if record["id"] == preferred), None)
@@ -445,6 +453,8 @@ class VllmChatClient:
 
     @property
     def supports_native_thinking(self) -> bool:
+        if self._chat_card:
+            return self._chat_card["supports_thinking"]
         self._refresh_thinking_capability()
         if self._thinking_capability.supported is None:
             raise RuntimeError(
@@ -519,6 +529,8 @@ class VllmChatClient:
             pass
 
     def _uses_responses_api(self) -> bool:
+        if self._chat_card and not self._chat_card["responses"]:
+            return False
         settings = getattr(self, "_settings", None)
         return getattr(settings, "llm_api_mode", "chat_completions") == "responses"
 
@@ -595,6 +607,9 @@ class VllmChatClient:
 
     def _wire_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         payload = dict(payload)
+        if self._chat_card:
+            from .chat_models import route_payload
+            payload = route_payload(payload, self._chat_card)
         fmt = payload.get("response_format") or {}
         if (self._settings.llm_structured_output_backend == "vllm_grammar"
                 and fmt.get("type") == "json_schema"):
@@ -631,7 +646,11 @@ class VllmChatClient:
         payload: dict[str, Any],
         **kwargs: Any,
     ) -> Any:
-        return client.post(self._completion_path(payload), json=self._wire_payload(payload), **kwargs)
+        response = client.post(self._completion_path(payload), json=self._wire_payload(payload), **kwargs)
+        if self._chat_card and response.is_success:
+            from .chat_models import verify_model
+            verify_model(self._chat_card, response.json(), response.headers)
+        return response
 
     @staticmethod
     def _response_text(data: dict[str, Any]) -> str:
@@ -1568,6 +1587,8 @@ class VllmChatClient:
             target_e2e_ms=target_e2e_ms,
         )
 
+        if self._chat_card and self._chat_card.get("streaming") is False:
+            return self._request_chat_completion_sync(payload, continue_on_length=continue_on_length)
         if token_callback is not None or stream_internal:
             # Internal structured work consumes incremental transport without
             # publishing unvalidated JSON or reasoning to the user.
@@ -1679,6 +1700,7 @@ class VllmChatClient:
                     **self._request_timeout_kwargs(),
                 ) as response:
                     _raise_completion_status(response)
+                    confirmed = False
                     for raw_line in response.iter_lines():
                         raise_if_request_cancelled()
                         if not raw_line:
@@ -1727,6 +1749,12 @@ class VllmChatClient:
                                 str(error.get("message") or "Responses stream failed"),
                                 int(error.get("code") or 500),
                             )
+                        if self._chat_card:
+                            from .chat_models import verify_model
+                            record = chunk.get("response") or chunk
+                            if record.get("model"):
+                                verify_model(self._chat_card, record, response.headers)
+                                confirmed = True
                         chunk_prompt, chunk_completion, chunk_total = self._response_usage(
                             chunk.get("response") or chunk
                         )
@@ -1770,9 +1798,12 @@ class VllmChatClient:
                             )
                             first_token_recorded = True
                         try:
-                            token_callback(text)
+                            if not self._chat_card:
+                                token_callback(text)
                         except Exception:  # pragma: no cover - defensive
                             pass
+                    if self._chat_card and (not confirmed or not finish_reason):
+                        raise IncompleteCompletionError("unconfirmed or incomplete model stream")
                 answer = "".join(collected) + visible_filter.finish()
                 if finish_reason == "length":
                     emit_trace_event(
@@ -1796,6 +1827,8 @@ class VllmChatClient:
                         answer = self._continue_truncated_answer(cache_payload, answer)
                     else:
                         raise IncompleteCompletionError("streaming answer reached token limit")
+                if self._chat_card and answer:
+                    token_callback(answer)
                 if not answer:
                     raise EmptyStreamingResponseError(
                         "vllm-hust returned an empty streaming chat message"
@@ -1863,6 +1896,8 @@ class VllmChatClient:
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
         )
+        if self._chat_card:
+            self._chat_generated = True
         self._store_cached_response(cache_key, answer, semantic_key)
         self._last_request_usage = {
             "prompt_tokens": prompt_tokens,
@@ -2007,6 +2042,8 @@ class VllmChatClient:
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
         )
+        if self._chat_card:
+            self._chat_generated = True
         self._store_cached_response(cache_key, answer, semantic_key)
         self._last_request_usage = {
             "prompt_tokens": prompt_tokens,
@@ -2589,6 +2626,8 @@ class VllmChatClient:
         return base
 
     def _get_cached_response(self, cache_key: str, semantic_key: str) -> tuple[str | None, str | None]:
+        if self._chat_card:
+            return None, None
         ttl_seconds = self._settings.llm_cache_ttl_seconds
         max_entries = self._settings.llm_cache_max_entries
         if ttl_seconds <= 0 or max_entries <= 0:
@@ -2642,6 +2681,8 @@ class VllmChatClient:
         return namespace or None
 
     def _store_cached_response(self, cache_key: str, value: str, semantic_key: str) -> None:
+        if self._chat_card:
+            return None
         ttl_seconds = self._settings.llm_cache_ttl_seconds
         max_entries = self._settings.llm_cache_max_entries
         if ttl_seconds <= 0 or max_entries <= 0:
