@@ -83,6 +83,12 @@ def bind_service(service, card):
     # A task may execute on another worker long after ingress. Copy only
     # adapters, keeping the existing pools, stores and cancellation targets.
     bound = copy.copy(service)
+    # Lazy runtimes belong to the process. Binding them to a shallow copy
+    # rebuilt three execution graphs for each chat. Their ports are scoped
+    # by ContextVars during each invocation, not stored on the graph.
+    for getter in ("_get_chat_runtime", "_get_retrieval_runtime", "_get_evidence_runtime"):
+        if hasattr(service, getter):
+            setattr(bound, getter, getattr(service, getter))
     client = bound._llm_client = copy.copy(service._llm_client)
     client._chat_card = dict(card)
     client._chat_generated = False
@@ -141,8 +147,7 @@ def verify_model(card, data, headers):
     if data.get("model") != card["id"]:
         raise ValueError("response did not confirm the selected chat model")
     key = (data.get("id"), headers.get("x-request-id"))
-    if card.get("_audit") and card.get("_verified") != key:
-        card["_verified"] = key
+    if card.get("_audit"):
         logger.info("%s", json.dumps(dict(
             audit=card["_audit"], model=card["id"], gateway=key[1],
             worker=headers.get("x-gennova-worker-id"), completion=key[0])))

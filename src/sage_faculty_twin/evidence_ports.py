@@ -1,6 +1,10 @@
 """Twin's model / ACL-aware read adapters for SAGE's one evidence workflow."""
 
 import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from threading import BoundedSemaphore
 
 from sage.runtime.evidence_coverage import COVERAGE_SYSTEM_PROMPT, coverage_response_format, decode_coverage_selection
 from sage.runtime.research_experiments import EXPERIMENT_SYSTEM_PROMPT, experiment_response_format
@@ -16,6 +20,11 @@ from sage.runtime.natural_answer import (
 from .request_context import raise_if_request_cancelled
 
 
+# At most one workflow can borrow two additional slots in this process.
+# When busy, other requests use the regular sequential protocol.
+_review_capacity = BoundedSemaphore(1)
+
+
 class TwinEvidencePorts:
     def __init__(self, support, context):
         self.support, self.context = support, context
@@ -23,6 +32,8 @@ class TwinEvidencePorts:
         self.request = context.request.model_copy(deep=True)
         self.admin_role = support._resolve_admin_role()
         self.selection = support._knowledge_selection_kwargs(self.request)
+        self._basis = None
+        self._review = {}
 
     def _call(self, system, payload, *, namespace, response_format, compose=False, reason=False):
         if self.support._settings.llm_structured_output_backend == "chat_prompt":
@@ -48,6 +59,12 @@ class TwinEvidencePorts:
     requires_scope_audit = True
 
     def scope_check(self, request):
+        key = ("scope", request.digest)
+        if key in self._review:
+            return self._review.pop(key)
+        return self._check_scope(request)
+
+    def _check_scope(self, request):
         from sage.runtime.scope_audit import SCOPE_AUDIT_PROMPT, scope_audit_payload, scope_audit_format
         return self._call(SCOPE_AUDIT_PROMPT, scope_audit_payload(request),
             namespace=f"answer-scope:{request.digest}", response_format=scope_audit_format(request))
@@ -58,6 +75,14 @@ class TwinEvidencePorts:
             namespace=f"question-relation:{request.digest}", response_format=question_relation_format(request))
 
     def assess(self, request):
+        if request.purpose == "source_support":
+            self._basis = request
+        key = ("coverage", request.digest)
+        if key in self._review:
+            return self._review.pop(key)
+        return self._assess(request)
+
+    def _assess(self, request):
         return self._admit_coverage(request, self._call(COVERAGE_SYSTEM_PROMPT, request.payload,
             namespace=f"evidence-coverage:{request.digest}", response_format=coverage_response_format(request)))
 
@@ -122,7 +147,46 @@ class TwinEvidencePorts:
             raise AuditProtocolRejected(request.digest, raw, str(exc)) from exc
 
     def audit_answer(self, request):
-        return self._audit_reply(request)
+        """Overlap independent reviews of a single immutable Wiki draft.
+
+        The SAGE flow still requests and validates all three receipts. Results
+        are single-use, request-local and only consumed for identical digests.
+        Keep unsupported endpoints and native thinking audits sequential.
+        """
+        card = getattr(getattr(self.support, "_llm_client", None), "_chat_card", None) or {}
+        basis = self._basis
+        self._review.clear()
+        if (basis is None or self.requires_final_audit
+                or self.support._settings.llm_structured_output_backend != "chat_prompt"
+                or not re.search("wiki", self.request.question, re.I)
+                or card.get("max_active_requests", 0) < self.support._settings.chat_max_inflight_requests + 2
+                or not _review_capacity.acquire(blocking=False)):
+            return self._audit_reply(request)
+        try:
+            return self._review_draft(request, basis)
+        finally:
+            _review_capacity.release()
+
+    def _review_draft(self, request, basis):
+        from sage.runtime.evidence_coverage import prepare_coverage
+        body = json.loads(request.payload)
+        if body["question"] != basis.question:
+            return self._audit_reply(request)
+        coverage = prepare_coverage(
+            basis.question, basis.requirements, (PlanSource("answer", "Answer", "", body["answer"]),),
+            purpose="answer_completeness", public_context=basis.public_context,
+            requested_relation=basis.requested_relation)
+        raise_if_request_cancelled()
+        # Pass the same cancellation controller, timeout, counters and model
+        # to both workers. Join them on every path, including failed audits.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="wiki-review") as pool:
+            scope = pool.submit(copy_context().run, self._check_scope, request)
+            complete = pool.submit(copy_context().run, self._assess, coverage)
+            audit = self._audit_reply(request)
+            self._review = {("scope", request.digest): scope.result(),
+                            ("coverage", coverage.digest): complete.result()}
+        raise_if_request_cancelled()
+        return audit
 
     def final_audit_answer(self, request):
         return self._audit_reply(request, final=True)

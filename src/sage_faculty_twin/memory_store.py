@@ -848,7 +848,8 @@ class NeuroMemConversationStore:
     def get_canonical_record(self, memory_id: str) -> ConversationMemoryRecord | None:
         """Internal lookup; public callers must separately authorize ownership."""
         with self._memory_write_lock:
-            records = (self._decode_conversation_records(self._durable_memory.read_records().values())
+            records = (self._decode_conversation_records(self._durable_memory.read_records().values(),
+                        matches=lambda row: str(row.get("memory_id")) == memory_id)
                        if self._durable_memory is not None else self._records.values())
             for record in records:
                 if record.memory_id == memory_id:
@@ -864,7 +865,9 @@ class NeuroMemConversationStore:
     def list_conversation_records(self, conversation_id: str, *, owner_id: str | None = None) -> list[ConversationMemoryRecord]:
         """Detached complete chronological snapshot for provenance-aware derivation."""
         with self._memory_write_lock:
-            source = (self._decode_conversation_records(self._durable_memory.read_records().values())
+            source = (self._decode_conversation_records(self._durable_memory.read_records().values(),
+                       matches=lambda row: str(row.get("conversation_id")) == conversation_id
+                       and row.get("owner_id") == owner_id)
                       if self._durable_memory is not None else list(self._records.values()))
             records = [record for record in source
                        if record.conversation_id == conversation_id and record.owner_id == owner_id]
@@ -1554,7 +1557,7 @@ class NeuroMemConversationStore:
             self._append_conversation_timeline(record)
 
     @staticmethod
-    def _decode_conversation_records(payloads):
+    def _decode_conversation_records(payloads, *, matches=None):
         records = []
         for payload in payloads:
             metadata = dict((payload or {}).get("metadata") or {})
@@ -1565,6 +1568,10 @@ class NeuroMemConversationStore:
                 raise RuntimeError(
                     "Conversation memory snapshot entry is missing record_payload metadata."
                 )
+            # Validate and materialize nested trace events only for this
+            # lookup. Callers still authorize the fully decoded record.
+            if matches is not None and not matches(record_payload):
+                continue
             record = ConversationMemoryRecord.from_dict(record_payload)
             records.append(record)
         return records
@@ -1966,6 +1973,20 @@ class NeuroMemConversationStore:
             else:
                 neural = self._durable_memory.prepare_batch_once(f"exchange:{record.memory_id}", payloads)
                 commit_work({neural.slot: neural.transform})
+                # Read the acknowledged slot without triggering another SQLite
+                # write of the whole collection. A lost acknowledgement never
+                # reaches this branch. Replays read the latest committed view.
+                saved = self._memory_state_runtime.peek(neural.slot)
+                if saved is None:
+                    raise RuntimeError("missing_committed_neural_memory")
+                if saved.get("version") == 1:
+                    from sage.neuromem.memory_collection import NeuralMemoryCollection
+                    neural.result(saved)  # require this operation's receipt
+                    state = saved["state"]
+                    current = self._conversation_collection
+                    if state["name"] == current.name and state["config"] == current.config:
+                        self._conversation_collection = NeuralMemoryCollection.from_state(state)
+                        return
             self._conversation_collection = self._durable_memory.load()
             return
         self._insert_collection_entry(self._conversation_collection, entry)
