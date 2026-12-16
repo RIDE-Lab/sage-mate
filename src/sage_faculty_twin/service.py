@@ -1539,6 +1539,7 @@ class FacultyTwinWorkflowSupport:
             write_knowledge=context.is_admin_request,
         ))
         context.adaptive_plan = plan
+        self._scope_dialogue_evidence(context)
         # Narrow the actual adapter request, not just the visible graph.
         if plan.retrieve_knowledge:
             context.request = context.request.model_copy(update={"knowledge_sources": list(plan.sources)})
@@ -2243,6 +2244,41 @@ class FacultyTwinWorkflowSupport:
             summary=result.summary, detail=result.detail,
             status=result.status, duration_ms=result.duration_ms,
         )
+
+    @staticmethod
+    def _scope_dialogue_evidence(context: ChatWorkflowContext) -> None:
+        """Do not turn incidental history into required sources for a standalone turn."""
+        plan = context.adaptive_plan
+        req = context.request
+        intent = context.interaction_intent
+        if (
+            not context.conversation_sources
+            or plan is None or plan.route != "self_contained" or plan.evidence_required
+            or plan.retrieve_memory or plan.retrieve_knowledge or plan.search_web
+            or context.route != "answer" or context.workflow_action != "answer"
+            or context.answer is not None or context.evidence_work is not None
+            or context.knowledge_hits or context.web_search_hits or context.memory_hits
+            or not FacultyTwinWorkflowSupport._is_self_contained_request(context)
+            or intent.task_mode != "facts" or intent.decision_mode != "direct_answer"
+            or intent.source_directive or intent.knowledge_sources is not None
+            or req.knowledge_sources is not None or req.web_mode == "always"
+            or req.slack_channel_context or req.course_context
+            or _needs_prior_turn(req.question)
+            or looks_like_contextual_follow_up(req.question, context.recent_session_context)
+            or re.search(
+                r"上面|上述|前述|前者|后者|第[一二三四\d]+[轮条项]|刚才|刚说|记得|提过|提到|"
+                r"我[的说给]|你[的说给]|[它他她这那该其]|对话|暗号|代号|口令|"
+                r"根据|结合|引用|来源|老师|课题组|团队|实验室|知识库|资料|论文|"
+                r"\b(?:wiki|above|it|this|that|these|those|they|them|my|your|again|same|former|latter)\b",
+                req.question, re.I,
+            )
+            or "wiki" in req.question.casefold()
+        ):
+            return
+        # Only the current prompt and candidate set change. The owner's durable
+        # transcript stays available to subsequent follow-ups and recall.
+        context.recent_session_context = ""
+        context.conversation_sources = ()
 
     @staticmethod
     def _is_self_contained_request(context: ChatWorkflowContext) -> bool:
