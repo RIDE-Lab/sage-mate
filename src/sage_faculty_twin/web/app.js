@@ -9665,7 +9665,7 @@ function consolidateMessageDiagnostics(message) {
     for (const node of frame.querySelectorAll(".message-processing-meta, .message-reply-divider, .response-work-summary, .thinking-text-section, .web-research-status, .notification-card-sent")) {
         // The answer's model and finish status belong beside its text. Late
         // events and restored snapshots must not fold them into diagnostics.
-        if (node.classList.contains("twin-answer-model")) {
+        if (node.matches(".twin-answer-model")) {
             if (content.contains(node)) frame.prepend(node);
             continue;
         }
