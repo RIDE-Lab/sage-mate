@@ -34,11 +34,12 @@ class _InsertTransaction:
 
     def __init__(self, backend, slot):
         self.backend, self.slot = backend, slot
+        self.return_events = {}
 
     def update_many(self, slots, apply):
         def transform(entries):
             before = entries[self.slot]
-            lifted = {}
+            lifted = self.return_events
             for key, row in _records(before.value if before else None).items():
                 payload = _payload(row)
                 if payload and payload.get("execution_events"):
@@ -53,7 +54,22 @@ class _InsertTransaction:
                     payload["execution_events"] = events
             return result
 
-        return self.backend.update_many(slots, transform)
+        result = self.backend.update_many(slots, transform)
+        # SQLite has serialized and committed all entries. Its detached return
+        # value would now be copied again under the runtime lock. Keep only
+        # the old, unexposed trace lists aside for that last copy.
+        if self.return_events:
+            rows = _records(result[self.slot].value)
+            for key in self.return_events:
+                _payload(rows[key]).pop("execution_events")
+        return result
+
+    def restore_result(self, result):
+        if self.return_events:
+            rows = _records(result[self.slot])
+            for key, events in self.return_events.items():
+                _payload(rows[key])["execution_events"] = events
+        return result
 
 
 class ConversationState(stateful.StatefulProcessRuntime):
@@ -78,7 +94,8 @@ class ConversationState(stateful.StatefulProcessRuntime):
             # observe a different backend. Do not replace the live backend.
             view = copy.copy(self)
             view._backend = _InsertTransaction(self._backend, slot)
-            return stateful.StatefulProcessRuntime.update_many(view, slots, transform, default=default)
+            result = stateful.StatefulProcessRuntime.update_many(view, slots, transform, default=default)
+            return view._backend.restore_result(result)
         return super().update_many(slots, transform, default=default)
 
     def peek(self, slot, *, default=None):

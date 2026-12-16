@@ -1327,6 +1327,23 @@ class FacultyTwinWorkflowSupport:
             f"原因：{fallback_reason}；planned steps：{steps}"
         )[:512]
 
+    def _describe_model_selection(self, context: ChatWorkflowContext) -> None:
+        context.used_model = "runtime-identity-provider"
+        context.answer = (
+            f"我是{self._settings.owner_name}的数字分身。本轮选中的对话模型是 {self._llm_client.model_name}。"
+            "本条说明来自应用选择记录。"
+        )
+
+    def _selection_only(self, request: ChatRequest) -> bool:
+        return bool(
+            getattr(getattr(self, "_llm_client", None), "_chat_card", None)
+            and not request.attachments and not request.course_context
+            and not request.slack_channel_context and not request.web_search
+            and request.web_mode != "always" and not request.knowledge_sources
+            and len(request.question) <= 180
+            and _ROUTE_QUESTION.fullmatch(request.question.strip())
+        )
+
     def understand_interaction(self, context: ChatWorkflowContext) -> ChatWorkflowContext:
         started_at = perf_counter()
         if self._settings.llm_structured_output_backend == "chat_prompt":
@@ -1334,6 +1351,19 @@ class FacultyTwinWorkflowSupport:
             handled = translation(self, context)
             if handled is not None:
                 return handled
+        if self._selection_only(context.request):
+            intent = InteractionIntent(action="answer", domain="general",
+                                       decision_mode="direct_answer", confidence=1.0)
+            context.interaction_intent = intent
+            context.interaction_decision = InteractionDecision(intent=intent, source="deterministic")
+            self._describe_model_selection(context)
+            context.route = "done"
+            self._append_trace(
+                context, key="interaction_understand", title="读取模型选择",
+                summary="已读取本轮模型选择。", detail="直接读取应用选择记录。",
+                duration_ms=self._elapsed_ms(started_at),
+            )
+            return context
         greeting = DigitalTwinService._build_lightweight_chat_response(context.request)
         if greeting is not None:
             intent = InteractionIntent(action="answer", domain="general",
@@ -1813,11 +1843,7 @@ class FacultyTwinWorkflowSupport:
 
         if (context.route == "answer" and getattr(getattr(self, "_llm_client", None), "_chat_card", None)
                 and len(context.request.question) <= 180 and _ROUTE_QUESTION.search(context.request.question)):
-            context.used_model = "runtime-identity-provider"
-            context.answer = (
-                f"我是{self._settings.owner_name}的数字分身。本轮选中的对话模型是 {self._llm_client.model_name}。"
-                "本条说明来自应用选择记录，未调用模型推理。"
-            )
+            self._describe_model_selection(context)
             self._append_knowledge_trace(context, key="knowledge_retrieve", title="读取模型选择",
                                          summary="已读取本轮模型选择。", detail="无需推理。",
                                          duration_ms=self._elapsed_ms(started_at))
