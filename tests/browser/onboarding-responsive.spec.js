@@ -1459,39 +1459,29 @@ test("model label remains outside diagnostics after late events and history rest
 });
 
 test("a lost chat response recovers via the original workflow GET", async ({ page }) => {
+  const gets = [], posts = [];
+  let failed;
+  const disconnected = new Promise(resolve => { failed = resolve; });
   await page.route("https://fonts.**", route => route.abort());
-  await page.goto(fixtureBaseUrl, { waitUntil: "domcontentloaded" });
-  const result = await page.evaluate(async () => {
-    const original = window.EventSource;
-    const streams = [];
-    class Replay extends EventTarget {
-      set onmessage(handler) { this.addEventListener("message", handler); }
-      static CLOSED = 2;
-      constructor(url) {
-        super();
-        streams.push(this);
-        this.id = new URL(url, location.href).searchParams.get("request_id");
-      }
-      close() { this.readyState = Replay.CLOSED; }
-    }
-    window.EventSource = Replay;
-    try {
-      const pending = appendMessage("assistant", "Twin", "等待", { state: "pending" });
-      activeWorkflowMessage = pending;
-      await openWorkflowTraceStream("test-lost-result");
-      const controller = new AbortController();
-      const recovered = recoverWorkflowAnswer("test-lost-result", controller.signal);
-      await new Promise(resolve => setTimeout(resolve, 0));
-      const current = streams.at(-1);
-      current.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({
-        type: "answer_done", response: { answer: "已恢复", conversation_id: activeConversationId }
-      }) }));
-      await recovered;
-      return [streams.map(s => s.id), streams[0].readyState, pending.textContent.includes("已恢复")];
-    } finally {
-      stopWorkflowTraceStream();
-      window.EventSource = original;
-    }
+  await page.route("**/chat/workflow-events?**", async route => {
+    gets.push(new URL(route.request().url()).searchParams.get("request_id"));
+    if (gets.length > 1) return route.continue();
+    await route.fulfill({ status: 520, body: "error code: 520" });
+    failed();
   });
-  expect(result).toEqual([["test-lost-result", "test-lost-result"], 2, true]);
+  await page.route("**/chat?**", async route => {
+    posts.push(new URL(route.request().url()).searchParams.get("request_id"));
+    await disconnected;
+    await route.fulfill({ status: 520, body: "error code: 520" });
+  });
+  await page.goto(fixtureBaseUrl, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => seedChipsIdentityReady);
+  await page.locator("#chat-question").fill("请介绍研究工作");
+  await page.getByRole("button", { name: "发送问题" }).click();
+  const answer = page.locator("#chat-stream .message-body").filter({ hasText: "这是测试回答，包含可核验的公开资料。" });
+  await expect(answer).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !activeWorkflowStream && !activeChatAbortController)).toBe(true);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toBeTruthy();
+  expect(gets).toEqual([posts[0], posts[0]]);
 });
