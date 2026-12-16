@@ -82,11 +82,40 @@ class ConversationState(stateful.StatefulProcessRuntime):
         return super().update_many(slots, transform, default=default)
 
     def peek(self, slot, *, default=None):
-        if self._sqlite and isinstance(slot, tuple) and slot[:1] == ("neuromem-neural-v1",):
+        if self._sqlite and isinstance(slot, tuple) and slot[:1] in (("neuromem-neural-v1",), ("sage-event-journal-v1",)):
             with self._lock:
                 entry = self._backend.get(stateful._normalize_state_slot(slot))
                 return copy.deepcopy(default) if entry is None else entry.value
         return super().peek(slot, default=default)
+
+    def append_execution(self, prepared, guard):
+        """Commit a prepared journal append without copying the full stream.
+
+        SQLite materializes detached entries and serializes them before commit.
+        The append and the read-only lease assertion are the only operations in
+        this transaction. No mutable results escape to the caller.
+        """
+        slots = (prepared.slot,) if guard is None else (prepared.slot, guard.slot)
+        if not self._sqlite:
+            return False
+        if guard is not None:
+            guard.validate_store(self)
+        normalized = tuple(stateful._normalize_state_slot(slot) for slot in slots)
+        if len(set(normalized)) != len(slots) or normalized != slots:
+            raise ValueError("atomic_update_requires_distinct_nonempty_slots")
+
+        def append(entries):
+            values = {slot: entry.value if entry else None for slot, entry in entries.items()}
+            updates = guard.apply(values) if guard is not None else {}
+            updates[prepared.slot] = prepared.transform(values[prepared.slot])
+            if set(updates) != set(slots):
+                raise ValueError("atomic_update_result_slots_mismatch")
+            now = self._time_fn()
+            return {slot: stateful._StateEntry(value=updates[slot], updated_at=now) for slot in slots}
+
+        with self._lock:
+            self._backend.update_many(slots, append)
+        return True
 
     def canonical_records(self, memory):
         if not self._sqlite:

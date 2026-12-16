@@ -39,8 +39,18 @@ class TwinEvidencePorts:
 
     def publish_coverage(self):
         # Only publish after the complete answer passed the source audit.
+        if not self._pending:
+            return
+        cache = self.support._llm_client._wiki_reviews
+        early = getattr(self.context, "wiki_relation", None)
+        if early is not None and (key := cache.question_key(self, early[0])):
+            from sage.runtime.evidence_question import prepare_question_relation, validate_question_relation
+            request = prepare_question_relation(self.request.question, self.support._settings.web_search_public_context)
+            if request.digest == early[0]:
+                validate_question_relation(request, early[1])
+                cache.put(key, early[1])
         for key, wire in self._pending.items():
-            self.support._llm_client._wiki_reviews.put(key, wire)
+            cache.put(key, wire)
         self._pending.clear()
 
     def _call(self, system, payload, *, namespace, response_format, compose=False, reason=False):
@@ -298,6 +308,20 @@ def overlap_wiki_question(support, data, knowledge):
         from sage.runtime.evidence_question import prepare_question_relation
         request = prepare_question_relation(data.request.question, support._settings.web_search_public_context)
         ports = TwinEvidencePorts(support, data)
+        cache = getattr(support._llm_client, "_wiki_reviews", None)
+        if cache is not None and (key := cache.question_key(ports, request.digest)):
+            saved = cache.get(key)
+            if saved is not None:
+                from sage.runtime.evidence_question import validate_question_relation
+                from .request_context import request_runtime_diagnostics
+                validate_question_relation(request, saved)
+                yield
+                raise_if_request_cancelled()
+                data.wiki_relation = (request.digest, saved)
+                metrics = request_runtime_diagnostics()
+                if metrics is not None:
+                    metrics.record_cache_lookup(hit=True)
+                return
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="wiki-question") as pool:
             future = pool.submit(copy_context().run, ports.interpret_question, request)
             yield
