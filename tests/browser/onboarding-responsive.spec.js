@@ -1433,3 +1433,27 @@ for (const width of [2048, 1280, 390, 320]) for (const theme of ["light", "dark"
     await page.screenshot({path:testInfo.outputPath("after-live-updates.png"),animations:"disabled",timeout:10000});
   });
 }
+
+test("model label remains outside diagnostics after late events and history restore", async ({ page }) => {
+  await page.route("https://fonts.**", route => route.abort());
+  await page.goto(fixtureBaseUrl, { waitUntil: "domcontentloaded" });
+  await page.evaluate(() => {
+    const article = appendMessage("assistant", "Twin", "回答内容");
+    renderAssistantMessage(article, "回答内容", [], [], [], null, false, "model-test", [], false);
+    document.querySelector("#twin-chat-model").closest(".twin-model-bar").hidden = false;
+    showTwinAnswerModel(article, { used_model: "fixture-selected", finish_reason: "length" });
+    const label = article.querySelector(".twin-answer-model");
+    consolidateMessageDiagnostics(article);
+    if (label.closest(".message-workflow-summary")) throw Error("late event hid the model");
+    const details = article.querySelector(".message-workflow-summary .message-section-content");
+    details.append(label);
+    consolidateMessageDiagnostics(article);
+    consolidateMessageDiagnostics(article);
+    if (label.closest(".message-workflow-summary")) throw Error("historical model hidden");
+  });
+  const label = page.locator(".twin-answer-model");
+  await expect(label).toHaveCount(1);
+  await expect(label).toBeVisible();
+  await expect(label).toContainText("fixture-selected");
+  await expect(label).toContainText("已达到输出上限");
+});

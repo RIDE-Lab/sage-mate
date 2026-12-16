@@ -9663,6 +9663,12 @@ function consolidateMessageDiagnostics(message) {
     // Move original nodes so old answers retain full metadata and links. Never
     // open/reset a user's advanced section when late work events arrive.
     for (const node of frame.querySelectorAll(".message-processing-meta, .message-reply-divider, .response-work-summary, .thinking-text-section, .web-research-status, .notification-card-sent")) {
+        // The answer's model and finish status belong beside its text. Late
+        // events and restored snapshots must not fold them into diagnostics.
+        if (node.matches(".twin-answer-model")) {
+            if (content.contains(node)) frame.prepend(node);
+            continue;
+        }
         if (node.matches(".response-work-summary") && node.dataset.workAttention !== "false"
             && !frame.querySelector(".response-work-attention")) {
             advanced.insertAdjacentHTML("beforebegin", '<p class="response-work-attention" role="status">后台状态需要核对，请展开高级详情；不能根据旧记录推断处理成功。</p>');
