@@ -3233,6 +3233,15 @@ chatForm.addEventListener("submit", async (event) => {
             sageCompanionController?.recordAnswerCompleted();
             break;
         } catch (error) {
+            // A proxy can lose the POST response even after a durable answer.
+            // Never replace an answer already painted by the workflow stream.
+            if (error?.status === 520 && !activeChatUserCancelled) {
+                if (!pendingMessage.classList.contains("message-pending")) break;
+                if (activeWorkflowRequestId === workflowRequestIdActive && activeWorkflowMessage === pendingMessage) {
+                    await recoverWorkflowAnswer(workflowRequestIdActive, requestController.signal);
+                    if (activeWorkflowMessage !== pendingMessage || !pendingMessage.classList.contains("message-pending")) break;
+                }
+            }
             if (error?.cancelled || activeChatUserCancelled) {
                 stopWorkflowTraceStream();
                 renderPendingAssistantMessage(pendingMessage, "正在请求停止，等待后台确认。", [],
@@ -10971,6 +10980,33 @@ function scrollWorkflowToLatest() {
         return;
     }
     workflowTraceWrap.scrollTop = workflowTraceWrap.scrollHeight;
+}
+
+// Reopen the owner-scoped GET from its beginning. A 520 can also close
+// the original EventSource permanently. Do not resubmit the chat or keep
+// the composer blocked indefinitely when the request never reached us.
+async function recoverWorkflowAnswer(requestId, signal) {
+    if (!await openWorkflowTraceStream(requestId) || signal.aborted) return;
+    const source = activeWorkflowStream;
+    if (!source || activeWorkflowRequestId !== requestId) return;
+    await new Promise(resolve => {
+        const timer = globalThis.setTimeout(finish, 30000);
+        function finish() {
+            globalThis.clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            source.removeEventListener("message", check);
+            source.removeEventListener("error", check);
+            resolve();
+        }
+        function check() {
+            if (source !== activeWorkflowStream || source.readyState === EventSource.CLOSED
+                || streamingDeliveredResponse) finish();
+        }
+        signal.addEventListener("abort", finish, { once: true });
+        source.addEventListener("message", check);
+        source.addEventListener("error", check);
+        check();
+    });
 }
 
 async function openWorkflowTraceStream(requestId) {
