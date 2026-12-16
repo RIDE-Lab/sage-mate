@@ -72,6 +72,9 @@ class WorkflowEventBroker:
         state = self._state_provider()
         prepared = self._journal().prepare_append(request_id, event_id=event.event_id,
             payload={"type": "execution-event", "event": event.to_dict()})
+        from .conversation_state import ConversationState
+        if isinstance(state, ConversationState) and state.append_execution(prepared, guard):
+            return
         if guard is not None:
             guard.validate_store(state)
 

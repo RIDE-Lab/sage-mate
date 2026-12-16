@@ -35,6 +35,20 @@ class WikiReviewCache:
                  [hit.document_id for hit in ctx.knowledge_hits], request.digest]
         return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).digest()
 
+    def question_key(self, ports, digest):
+        # The interpreter receives exactly the question and public context,
+        # never documents, history or tools. SAGE binds both inputs in digest.
+        user = ports.request
+        card = getattr(ports.support._llm_client, "_chat_card", None)
+        if (not self.ttl or not self.limit or not card or not user.owner_id or ports.admin_role
+                or user.attachments or user.course_context or user.slack_channel_context
+                or user.deep_thinking or user.knowledge_sources not in (None, ["wiki"])
+                or "wiki" not in user.question.casefold()):
+            return None
+        route = {k: v for k, v in card.items() if not k.startswith("_")}
+        scope = ["question", route, user.owner_id, user.visitor_profile, user.knowledge_sources, digest]
+        return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).digest()
+
     def get(self, key):
         with self._lock:
             entry = self._entries.get(key)

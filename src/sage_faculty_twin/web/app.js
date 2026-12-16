@@ -3172,18 +3172,23 @@ chatForm.addEventListener("submit", async (event) => {
     await openWorkflowTraceStream(workflowRequestIdActive);
 
     let attempt = 0;
+    // Wiki review can outlast an idle HTTP proxy. Use the existing validated
+    // result stream and keep the requested thinking mode unchanged.
+    const streamResult = explicitDeepMode || (submittedModel && (
+        /wiki/i.test(question) || payload.knowledge_sources?.includes("wiki")
+    ));
     const maxAttempts = submittedFiles.length === 0 ? 2 : 1;
     while (true) {
         attempt += 1;
         try {
-            const chatPath = `${explicitDeepMode ? "/chat/stream" : "/chat"}?request_id=${encodeURIComponent(workflowRequestIdActive)}`;
+            const chatPath = `${streamResult ? "/chat/stream" : "/chat"}?request_id=${encodeURIComponent(workflowRequestIdActive)}`;
             const chatOptions = {
                 method: "POST",
                 body: requestBody,
                 timeoutMs: explicitDeepMode ? 300000 : 120000,
                 abortController: requestController,
             };
-            const data = explicitDeepMode
+            const data = streamResult
                 ? await apiStreamRequest(chatPath, chatOptions)
                 : await apiRequest(chatPath, chatOptions);
             activeConversationId = data.conversation_id || activeConversationId;
