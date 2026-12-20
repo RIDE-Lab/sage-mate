@@ -612,7 +612,7 @@ class VllmChatClient:
             if self._settings.llm_structured_output_backend == "chat_prompt":
                 from .prompt_schema import schema_prompt
                 payload = schema_prompt(payload)
-            payload = route_payload(payload, self._chat_card)
+            payload = route_payload(payload, self._chat_card, greedy=self._settings.llm_greedy_chat)
         fmt = payload.get("response_format") or {}
         if (self._settings.llm_structured_output_backend == "vllm_grammar"
                 and fmt.get("type") == "json_schema"):
