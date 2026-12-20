@@ -87,3 +87,18 @@ def test_local_tasks_keep_mixed_questions_on_the_evidence_path():
     assert _local_calculation(SimpleNamespace(question="每小时80千米，3小时走多少千米？"), "")
     assert not _local_calculation(SimpleNamespace(question="根据论文每小时80千米，3小时走多少千米？"), "")
     assert not _local_calculation(SimpleNamespace(question="计算3+5", attachments=["a"]), "")
+
+
+def test_greedy_chat_is_opt_in_and_does_not_mutate_input():
+    card = _card(dict(id="example", context_tokens=8192, max_output_tokens=512), settings())
+    body = dict(messages=[{"role": "user", "content": "hello"}], temperature=0.2,
+                frequency_penalty=0, presence_penalty=0, repetition_penalty=1,
+                top_k=2, top_p=0.9, max_tokens=512, stream=True)
+    result = route_payload(body, card, greedy=True)
+    assert result["temperature"] == 0
+    assert result["stream"] and result["max_tokens"] == 512
+    assert result["messages"] == body["messages"]
+    for field in ("frequency_penalty", "presence_penalty", "repetition_penalty", "top_p", "top_k"):
+        assert field not in result
+        assert route_payload(body, card)[field] == body[field]
+    assert body["temperature"] == 0.2

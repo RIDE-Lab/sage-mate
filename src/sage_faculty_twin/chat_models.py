@@ -116,8 +116,12 @@ def estimate(text):
 def remaining(messages, limit):
     return limit - 256 - sum(24 + estimate(text) for text in messages)
 
-def route_payload(payload, card):
+def route_payload(payload, card, *, greedy=False):
     payload = dict(payload, model=card["id"])
+    if greedy:
+        payload["temperature"] = 0
+        for field in ("frequency_penalty", "presence_penalty", "repetition_penalty", "top_p", "top_k"):
+            payload.pop(field, None)
     if payload.get("previous_response_id"):
         raise ValueError("selected chat routes require explicit conversation context")
     if not card["supports_thinking"]:
