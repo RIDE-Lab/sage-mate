@@ -3867,7 +3867,11 @@ class FacultyTwinWorkflowSupport:
             deep_recovery=deep_recovery,
             structured_recovery=structured_recovery,
         )
-        if preserve_native_thinking:
+        from .chat_models import answer_budget
+        live_budget = answer_budget(self._llm_client, context.request)
+        if live_budget is not None:
+            repair_max_tokens = live_budget
+        elif preserve_native_thinking:
             repair_max_tokens = min(
                 max(repair_max_tokens, self._deep_completion_budget(True)),
                 context.request.answer_max_tokens
@@ -4396,8 +4400,10 @@ class FacultyTwinWorkflowSupport:
         if "reasoning_effort" in signature.parameters:
             kwargs["reasoning_effort"] = policy_context.get("reasoning_effort")
         if "max_tokens" in signature.parameters:
+            from .chat_models import answer_budget
+            live_budget = answer_budget(self._llm_client, context.request)
             if enable_thinking:
-                deep_budget = self._deep_completion_budget(engine_thinking)
+                deep_budget = live_budget or self._deep_completion_budget(engine_thinking)
                 if context.request.answer_max_tokens is not None:
                     deep_budget = min(deep_budget, context.request.answer_max_tokens)
                 kwargs["max_tokens"] = deep_budget
@@ -4408,8 +4414,8 @@ class FacultyTwinWorkflowSupport:
                     kwargs["continue_on_length"] = (
                         remaining is not None and remaining >= 180
                     )
-            elif policy_context.get("max_tokens") is not None:
-                kwargs["max_tokens"] = policy_context["max_tokens"]
+            elif live_budget is not None or policy_context.get("max_tokens") is not None:
+                kwargs["max_tokens"] = live_budget or policy_context["max_tokens"]
         if "cache_namespace" in signature.parameters and context.conversation_id:
             kwargs["cache_namespace"] = context.conversation_id
         if "segment_reuse_body_text" in signature.parameters:

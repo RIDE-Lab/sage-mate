@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from sage_faculty_twin.chat_models import (
-    ModelCatalog, _card, bind_service, route_payload, verify_model,
+    ModelCatalog, _card, answer_budget, bind_service, route_payload, verify_model,
 )
 
 
@@ -102,3 +102,21 @@ def test_greedy_chat_is_opt_in_and_does_not_mutate_input():
         assert field not in result
         assert route_payload(body, card)[field] == body[field]
     assert body["temperature"] == 0.2
+
+
+def test_declared_window_and_output_override_static_defaults():
+    for size, output in [(1048576, 393216), (131072, 65536)]:
+        model = dict(id="test", context_tokens=size, max_output_tokens=output)
+        card = _card(model, settings())
+        assert card["max_model_len"] == size
+        assert card["max_output_tokens"] == output
+        assert route_payload({"messages": []}, card)["max_tokens"] == output
+        assert route_payload({"messages": [], "max_tokens": 257}, card)["max_tokens"] == 257
+        limited = _card(dict(model, capabilities={"output_tokens": 2048}), settings())
+        assert route_payload({"messages": [], "max_tokens": output}, limited)["max_tokens"] == 2048
+
+        client = SimpleNamespace(_chat_card=card)
+        assert answer_budget(client, SimpleNamespace(answer_max_tokens=None)) == output
+        assert answer_budget(client, SimpleNamespace(answer_max_tokens=256)) == 256
+        assert answer_budget(client, SimpleNamespace(answer_max_tokens=output+1)) == output
+        assert answer_budget(SimpleNamespace(), SimpleNamespace()) is None

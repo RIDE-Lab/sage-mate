@@ -65,10 +65,12 @@ class TwinEvidencePorts:
         raise_if_request_cancelled()
         if reason and not self.support._llm_client.supports_native_thinking:
             raise RuntimeError("source audit requires verified native thinking support")
+        from .chat_models import answer_budget
+        budget = answer_budget(self.support._llm_client, self.request) if compose else None
         result = self.support._call_compact_retry_sync(
             system_prompt=system, user_prompt=payload,
             temperature=self.support._settings.llm_answer_temperature if compose else 0.0,
-            max_tokens=int(self.support._settings.llm_policy_output_max_tokens_cap),
+            max_tokens=budget or int(self.support._settings.llm_policy_output_max_tokens_cap),
             cache_namespace=namespace, neutral_sampling=not compose, response_format=response_format,
             enable_thinking=reason)
         raise_if_request_cancelled()
