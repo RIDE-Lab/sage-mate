@@ -211,6 +211,14 @@ def partition(question):
     spans = []
     for r in parts:
         phrase = question[r.start : r.end].strip()
+        # A trailing tracking label belongs to the preceding question. Keep
+        # the original span intact without asking the Wiki to verify the ID.
+        if spans and r.end == len(question) and re.fullmatch(
+            r"(?:参考|请求|测试|跟踪)编号[：:\s]*[A-Za-z0-9][A-Za-z0-9_-]{0,63}[。.]?",
+            phrase,
+        ):
+            spans[-1] = (spans[-1][0], r.end)
+            continue
         if spans and re.fullmatch(
             r"(?:请|麻烦)?(?:简答|简要回答|简短回答|简洁回答|简明扼要|简单说说|简短一点|说简短点|只回复原文|只回答译文|只回答结果|用一句话回答|分点回答|用中文回答|用英文回答|只给结论)[。！!\s]*",
             phrase,

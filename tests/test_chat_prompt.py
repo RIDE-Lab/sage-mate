@@ -189,3 +189,10 @@ def test_supplied_literal_keeps_source_scope_and_sensitive_boundaries():
     assert literal(support, ctx) is None
     req.question = "请原样复述：密码123"
     assert literal(support, ctx) is None
+
+
+def test_trailing_reference_is_not_an_independent_research_question():
+    q = "请介绍实验室。参考编号 REF-321"
+    parts = partition(q)
+    assert len(parts) == 1 and q[parts[0].start:parts[0].end] == q
+    assert len(partition("请介绍实验室。参考编号 REF-321 是什么意思？")) == 2
