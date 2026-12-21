@@ -3635,6 +3635,11 @@ class FacultyTwinWorkflowSupport:
             " 给学生建议时可以表达愿意继续讨论，但没有确认日程前不要承诺明天、某个时段或线下见面。"
             f" {COMPACT_CITATION_GROUNDING_RULES}"
         )
+        if AnswerConstraints.from_question(question).max_sentences == 1:
+            prompt += (
+                " 全文只写一个完整句子。若用户要求附加内容，请把它放在句末标点之前，"
+                "可用逗号或括号连接，不要在句号后另起一行。"
+            )
         numeric_summary = verified_percent_summary(question)
         if numeric_summary:
             prompt += " " + numeric_summary
