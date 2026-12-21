@@ -251,10 +251,10 @@ def test_prompt_rejects_oversized_evidence_without_truncating(tmp_path: Path) ->
     assert all(hit.source_content == fat_excerpt for hit in context.knowledge_hits)
 
 
-def test_unused_full_prompt_does_not_block_evidence_workflow(tmp_path, monkeypatch):
+def test_unused_full_prompt_does_not_block_chat_prompt_evidence_workflow(tmp_path, monkeypatch):
     from sage_faculty_twin.service import PromptCapacityError
 
-    settings = AppSettings(knowledge_base_dir=tmp_path)
+    settings = AppSettings(knowledge_base_dir=tmp_path, llm_structured_output_backend="chat_prompt")
     support = DigitalTwinService(settings)._build_support()
     monkeypatch.setattr(support._llm_client, "_model_max_len", 32768, raising=False)
     monkeypatch.setattr(support, "_build_student_prompt", lambda *a, **kw: "文" * 32000)
