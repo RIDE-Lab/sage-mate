@@ -43,7 +43,7 @@ class ChatRequest(BaseModel):
     deep_thinking: bool = Field(default=True)
     deep_thinking_explicit: bool = Field(default=False)
     skill_routing: bool = Field(default=True)
-    answer_max_tokens: int | None = Field(default=None, ge=128, le=32768)
+    answer_max_tokens: int | None = Field(default=None, ge=128, le=2**53 - 1 if _settings.dynamic_chat_models else 32768)
     web_mode: Literal['auto', 'never', 'always'] = 'auto'
     web_search: bool | None = None
 

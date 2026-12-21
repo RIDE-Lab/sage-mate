@@ -2971,7 +2971,9 @@ class VllmChatClient:
         request_priority: int | None,
         target_e2e_ms: float | None,
     ) -> None:
-        if not self._settings.llm_policy_enabled:
+        # A selected upstream route enforces its own project and remaining-window
+        # limits in route_payload. Static model length shaping is local-only.
+        if self._chat_card or not self._settings.llm_policy_enabled:
             return
         if "max_tokens" not in payload:
             return

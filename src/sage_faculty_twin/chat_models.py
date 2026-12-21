@@ -9,8 +9,6 @@ from collections import OrderedDict
 
 import httpx
 
-CONTEXT = 32768
-OUTPUT = 16384
 logger = logging.getLogger(__name__)
 
 
@@ -38,10 +36,10 @@ def _card(row, settings):
     advertised = bound([(row, "max_output_tokens"), (caps, "output_tokens")], 512)
     if type(advertised) is not int or advertised <= 0:
         return
-    limit = min(CONTEXT, limit)
-    cap = min(advertised, settings.llm_policy_output_max_tokens_cap, OUTPUT)
+    if max(limit, advertised) >= 2**53:
+        return
     result = dict(id=ident, object="model", max_model_len=limit,
-                  max_output_tokens=min(cap, limit-128),
+                  max_output_tokens=min(advertised, limit),
                   supports_thinking=row.get("supports_thinking", caps.get("thinking", False)) is True
                   and caps.get("thinking", True) is True,
                   supports_tools=row.get("supports_tools", caps.get("tools", False)) is True
@@ -115,6 +113,15 @@ def estimate(text):
 
 def remaining(messages, limit):
     return limit - 256 - sum(24 + estimate(text) for text in messages)
+
+def answer_budget(client, request):
+    """User-facing answer only. Internal planning and audit calls own their budgets."""
+    card = getattr(client, "_chat_card", None)
+    if not card or "max_output_tokens" not in card:
+        return None
+    cap = card["max_output_tokens"]
+    return min(request.answer_max_tokens or cap, cap)
+
 
 def route_payload(payload, card, *, greedy=False):
     payload = dict(payload, model=card["id"])

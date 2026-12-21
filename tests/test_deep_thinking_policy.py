@@ -1273,3 +1273,20 @@ def test_compact_single_sentence_keeps_suffix_inside_sentence(tmp_path: Path) ->
     assert not _answer_violates_requested_format(question, "索引能加快检索（编号 12345）。")
     for other in ("解释索引", "请用两句话解释索引", "列出三项，每项用一句话"):
         assert "放在句末标点之前" not in service._build_compact_answer_system_prompt(other)
+
+
+def test_dynamic_answer_inherits_model_output_and_honours_smaller_request(tmp_path: Path):
+    from types import SimpleNamespace
+
+    service = object.__new__(FacultyTwinWorkflowSupport)
+    service._settings = AppSettings(knowledge_base_dir=tmp_path, llm_policy_output_max_tokens_cap=512)
+    service._llm_client = SimpleNamespace(
+        _chat_card={"max_output_tokens": 393216},
+        answer_question_sync=lambda system, question, max_tokens: str(max_tokens),
+    )
+    context = _build_context()
+    for requested, expected in [(None, 393216), (256, 256)]:
+        context.request.answer_max_tokens = requested
+        assert service._call_answer_question_sync(
+            "system", "question", context=context, enable_thinking=False,
+        ) == str(expected)
