@@ -81,3 +81,13 @@ def test_http_rejected_producer_runs_once(tmp_path):
             await flow.aclose()
             state.close()
     asyncio.run(scenario())
+
+
+def test_prompt_capacity_crosses_flow_boundary_without_retry():
+    error = FlowRequestOutcomeError(
+        request_id="r", outcome_status="failed", error_type="PromptCapacityError",
+        message="private", error_stage="prompt", outcome_metadata={}, outputs=[],
+    )
+    result = object.__new__(HttpWorkflow)._failure(SimpleNamespace(attempt=1), error)
+    assert result.code == "prompt_capacity"
+    assert result.retry_delay is None

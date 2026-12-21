@@ -162,6 +162,8 @@ class HttpWorkflow:
         if isinstance(error, FlowRequestOutcomeError):
             # A native terminal outcome is known. Do not replace its original
             # cause with an uncertain invocation fence on a redundant retry.
+            if error.error_type == "PromptCapacityError":
+                return WorkFailure("prompt_capacity")
             if error.error_type in {"ReadTimeout", "WriteTimeout", "TimeoutError", "RequestTimeoutError"}:
                 return WorkFailure("model_response_timeout")
             if error.error_type in {"IncompleteCompletionError", "EmptyStreamingResponseError"}:
