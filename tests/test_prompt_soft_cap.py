@@ -249,3 +249,25 @@ def test_prompt_rejects_oversized_evidence_without_truncating(tmp_path: Path) ->
     support.build_prompt(context)
     assert len(context.system_prompt + context.user_prompt) > settings.prompt_soft_cap
     assert all(hit.source_content == fat_excerpt for hit in context.knowledge_hits)
+
+
+def test_unused_full_prompt_does_not_block_chat_prompt_evidence_workflow(tmp_path, monkeypatch):
+    from sage_faculty_twin.service import PromptCapacityError
+
+    settings = AppSettings(knowledge_base_dir=tmp_path, llm_structured_output_backend="chat_prompt")
+    support = DigitalTwinService(settings)._build_support()
+    monkeypatch.setattr(support._llm_client, "_model_max_len", 32768, raising=False)
+    monkeypatch.setattr(support, "_build_student_prompt", lambda *a, **kw: "文" * 32000)
+    request = ChatRequest(student_name="Alice", question="介绍相关资料")
+    plain = _make_context(request, settings=settings)
+    with pytest.raises(PromptCapacityError):
+        support.build_prompt(plain)
+
+    body = "原始资料" * 4500
+    hit = KnowledgeSearchHit(document_id="a", title="资料", excerpt="摘要",
+                             source_content=body, score=1.0)
+    monkeypatch.setattr(support, "_resolve_knowledge_evidence", lambda *a, **kw: [hit])
+    context = _make_context(request, settings=settings, knowledge_hits=[hit])
+    support.build_prompt(context)
+    assert support._requires_source_audit(context)
+    assert support._source_plan_sources(context)[0].content == body

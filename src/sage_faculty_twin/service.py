@@ -2575,12 +2575,22 @@ class FacultyTwinWorkflowSupport:
             )
             user_prompt = _build(memory_hits, knowledge_hits, context.web_search_hits, attachments)
 
+        # Use the same resolved sources and dispatch predicate as answer_with_llm.
+        # EvidenceWorkflowRuntime builds its own requests from complete sources.
+        # Its model calls never send this aggregate student prompt.
+        context.knowledge_hits = knowledge_hits
+        # Only the chat-only, source-audited path has been qualified to
+        # delegate capacity checks to the tokenizer on each actual request.
+        chat_evidence = (
+            self._settings.llm_structured_output_backend == "chat_prompt"
+            and self._requires_source_audit(context)
+        )
         # The character soft cap controls memory/attachment compaction, not
         # admissibility of complete source evidence. Gate on advertised model
         # capacity only; when the gateway omits metadata, the serving engine's
         # tokenizer/context validation remains authoritative.
         model_max_len = int(getattr(self._llm_client, 'model_max_len', 0) or 0)
-        if _over_cap() and model_max_len and not _fits_served_context(
+        if not chat_evidence and _over_cap() and model_max_len and not _fits_served_context(
             context.system_prompt or '', user_prompt,
             model_max_len,
             max(self._settings.llm_policy_output_max_tokens_cap,
@@ -2596,7 +2606,6 @@ class FacultyTwinWorkflowSupport:
         # Preserve exactly the evidence that reached the model. Returned IDs
         # and excerpts can then be hashed to attest prompt participation even
         # when the soft cap shortened them.
-        context.knowledge_hits = knowledge_hits
         context.memory_hits = memory_hits
         context.prompt_attachments = attachments
         context.evidence_bundle = EvidenceBundle.build(
@@ -3635,6 +3644,11 @@ class FacultyTwinWorkflowSupport:
             " 给学生建议时可以表达愿意继续讨论，但没有确认日程前不要承诺明天、某个时段或线下见面。"
             f" {COMPACT_CITATION_GROUNDING_RULES}"
         )
+        if AnswerConstraints.from_question(question).max_sentences == 1:
+            prompt += (
+                " 全文只写一个完整句子。若用户要求附加内容，请把它放在句末标点之前，"
+                "可用逗号或括号连接，不要在句号后另起一行。"
+            )
         numeric_summary = verified_percent_summary(question)
         if numeric_summary:
             prompt += " " + numeric_summary

@@ -1261,3 +1261,15 @@ def test_glm4_answer_path_disables_unreliable_streaming(tmp_path: Path) -> None:
     )
 
     assert service._llm_client.kwargs["token_callback"] is None
+
+
+def test_compact_single_sentence_keeps_suffix_inside_sentence(tmp_path: Path) -> None:
+    service = object.__new__(FacultyTwinWorkflowSupport)
+    service._settings = AppSettings(knowledge_base_dir=tmp_path)
+    question = "请用一句中文解释索引，最后附上编号 12345"
+    prompt = service._build_compact_answer_system_prompt(question)
+    assert "放在句末标点之前" in prompt
+    assert _answer_violates_requested_format(question, "索引能加快检索。编号 12345")
+    assert not _answer_violates_requested_format(question, "索引能加快检索（编号 12345）。")
+    for other in ("解释索引", "请用两句话解释索引", "列出三项，每项用一句话"):
+        assert "放在句末标点之前" not in service._build_compact_answer_system_prompt(other)
